@@ -1,0 +1,1514 @@
+import 'dart:async';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models/moeflow_models.dart';
+import '../../core/network/moeflow_api_exception.dart';
+import '../../core/state/app_controller.dart';
+import '../../core/theme/moeflow_palette.dart';
+import '../../shared/widgets/moeflow_chrome.dart';
+import '../project/ai_translate_sheet.dart';
+
+enum _CanvasTool {
+  panSelect,
+  addInside,
+  addOutside,
+}
+
+enum _WorkbenchTab {
+  translate,
+  proofread,
+  overview,
+}
+
+class MangaEditorScreen extends StatefulWidget {
+  const MangaEditorScreen({
+    super.key,
+    required this.project,
+    required this.target,
+    required this.initialFile,
+    required this.projectImages,
+  });
+
+  final MoeflowProject project;
+  final MoeflowTarget target;
+  final MoeflowFile initialFile;
+  final List<MoeflowFile> projectImages;
+
+  @override
+  State<MangaEditorScreen> createState() => _MangaEditorScreenState();
+}
+
+class _MangaEditorScreenState extends State<MangaEditorScreen> {
+  final TransformationController _zoomCtrl = TransformationController();
+  final TextEditingController _sourceTextCtrl = TextEditingController();
+  final TextEditingController _myTransCtrl = TextEditingController();
+  final TextEditingController _proofreadCtrl = TextEditingController();
+  final FocusNode _myTransFocus = FocusNode();
+  final FocusNode _proofreadFocus = FocusNode();
+
+  late MoeflowFile _currentFile;
+  List<SourceMarker> _sources = const [];
+  String? _selectedSourceId;
+
+  _CanvasTool _canvasTool = _CanvasTool.panSelect;
+  _WorkbenchTab _activeTab = _WorkbenchTab.translate;
+  bool _showOverlayPreview = false;
+  double _portraitCanvasFraction = 0.50;
+
+  bool _loadingSources = true;
+  bool _savingIndicator = false;
+  String? _error;
+
+  Size? _naturalImageSize;
+  ImageStream? _imageStream;
+  ImageStreamListener? _imageStreamListener;
+
+  Timer? _myTransDebounce;
+  Timer? _sourceContentDebounce;
+
+  static const List<(String, String, int)> _quickPunctuations = [
+    ('「」', '「」', 1),
+    ('『』', '『』', 1),
+    ('……', '……', 2),
+    ('——', '——', 2),
+    ('！？', '！？', 2),
+    ('～', '～', 1),
+    ('・', '・', 1),
+    ('♡', '♡', 1),
+    ('☆', '☆', 1),
+    ('♪', '♪', 1),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _currentFile = widget.initialFile;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadPage(_currentFile));
+  }
+
+  @override
+  void dispose() {
+    _myTransDebounce?.cancel();
+    _sourceContentDebounce?.cancel();
+    _detachImageListener();
+    _zoomCtrl.dispose();
+    _sourceTextCtrl.dispose();
+    _myTransCtrl.dispose();
+    _proofreadCtrl.dispose();
+    _myTransFocus.dispose();
+    _proofreadFocus.dispose();
+    super.dispose();
+  }
+
+  void _detachImageListener() {
+    if (_imageStream != null && _imageStreamListener != null) {
+      _imageStream!.removeListener(_imageStreamListener!);
+    }
+    _imageStream = null;
+    _imageStreamListener = null;
+  }
+
+  void _resolveNaturalImageDimensions(String imageUrl) {
+    _detachImageListener();
+    if (imageUrl.isEmpty) return;
+    final provider = CachedNetworkImageProvider(imageUrl);
+    final stream = provider.resolve(const ImageConfiguration());
+    final listener = ImageStreamListener((info, _) {
+      if (!mounted) return;
+      final nextSize = Size(
+        info.image.width.toDouble(),
+        info.image.height.toDouble(),
+      );
+      if (_naturalImageSize != nextSize) {
+        setState(() => _naturalImageSize = nextSize);
+      }
+    });
+    _imageStream = stream;
+    _imageStreamListener = listener;
+    stream.addListener(listener);
+  }
+
+  int get _currentFileIndex =>
+      widget.projectImages.indexWhere((f) => f.id == _currentFile.id);
+
+  List<SourceMarker> get _textSources => _sources.where((s) => !s.isAuthor).toList();
+
+  SourceMarker? get _selectedSource =>
+      _sources.where((s) => s.id == _selectedSourceId).firstOrNull;
+
+  Future<void> _loadPage(MoeflowFile file) async {
+    _myTransDebounce?.cancel();
+    _sourceContentDebounce?.cancel();
+    setState(() {
+      _currentFile = file;
+      _loadingSources = true;
+      _error = null;
+      _naturalImageSize = null;
+      _zoomCtrl.value = Matrix4.identity();
+    });
+
+    final ctrl = MoeflowScope.read(context);
+    final resolvedUrl = ctrl.api.resolveUrl(file.url);
+    _resolveNaturalImageDimensions(resolvedUrl);
+
+    try {
+      final results = await Future.wait([
+        ctrl.api.getFile(file.id, targetId: widget.target.id),
+        ctrl.api.getFileSources(fileId: file.id, targetId: widget.target.id),
+      ]);
+      if (!mounted) return;
+      final freshFile = results[0] as MoeflowFile;
+      final ordered = results[1] as List<SourceMarker>;
+      final firstSelectable = ordered.where((s) => !s.isAuthor).firstOrNull ?? ordered.firstOrNull;
+
+      setState(() {
+        _currentFile = freshFile;
+        _sources = ordered;
+        _loadingSources = false;
+      });
+      _selectSource(firstSelectable);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString();
+        _loadingSources = false;
+      });
+    }
+  }
+
+  void _selectSource(SourceMarker? src) {
+    _myTransDebounce?.cancel();
+    _sourceContentDebounce?.cancel();
+    setState(() {
+      _selectedSourceId = src?.id;
+      _sourceTextCtrl.text = src?.content ?? '';
+      _myTransCtrl.text = src?.myTranslation?.content ?? '';
+      final best = src?.bestTranslation;
+      _proofreadCtrl.text = best != null
+          ? (best.proofreadContent.isNotEmpty ? best.proofreadContent : best.content)
+          : '';
+    });
+  }
+
+  void _resetZoom() {
+    _zoomCtrl.value = Matrix4.identity();
+  }
+
+  void _zoomBy(double factor) {
+    final current = _zoomCtrl.value.getMaxScaleOnAxis();
+    final next = (current * factor).clamp(0.8, 6.0);
+    final ratio = next / current;
+    _zoomCtrl.value = _zoomCtrl.value.clone()..scaleByDouble(ratio, ratio, ratio, 1.0);
+  }
+
+  Future<void> _handleCanvasTapUp(
+    TapUpDetails details,
+    Size renderedRectSize,
+    Offset renderedTopLeft,
+  ) async {
+    if (_canvasTool == _CanvasTool.panSelect) return;
+    final ctrl = MoeflowScope.read(context);
+    final isAdmin = ctrl.currentUser?.admin == true;
+    if (!widget.project.isWorking ||
+        !widget.project.can(MoeflowPermissions.addLabel, isSiteAdmin: isAdmin)) {
+      return;
+    }
+
+    final localInImage = details.localPosition - renderedTopLeft;
+    if (localInImage.dx < 0 ||
+        localInImage.dy < 0 ||
+        localInImage.dx > renderedRectSize.width ||
+        localInImage.dy > renderedRectSize.height) {
+      return;
+    }
+
+    final normX = (localInImage.dx / renderedRectSize.width).clamp(0.0, 1.0);
+    final normY = (localInImage.dy / renderedRectSize.height).clamp(0.0, 1.0);
+    final posType = _canvasTool == _CanvasTool.addOutside ? 2 : 1;
+
+    setState(() => _savingIndicator = true);
+    try {
+      final created = await ctrl.api.createSource(
+        fileId: _currentFile.id,
+        x: normX,
+        y: normY,
+        positionType: posType,
+      );
+      // Record current user as translator (accumulated with 顿号 on backend)
+      final myName = ctrl.currentUser?.name ?? '';
+      if (myName.isNotEmpty) {
+        unawaited(
+          ctrl.api.updateFileRoles(fileId: _currentFile.id, translator: myName).catchError(
+                (_) => _currentFile,
+              ),
+        );
+      }
+
+      if (!mounted) return;
+      final nextList = SourceMarker.orderForDisplay([..._sources, created]);
+      setState(() {
+        _sources = nextList;
+        _savingIndicator = false;
+      });
+      _selectSource(created);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _persistMarkerMove(SourceMarker marker) async {
+    if (marker.isAuthor) return;
+    final ctrl = MoeflowScope.read(context);
+    setState(() => _savingIndicator = true);
+    try {
+      await ctrl.api.editSource(sourceId: marker.id, x: marker.x, y: marker.y);
+    } on MoeflowApiException catch (e) {
+      if (e.isSourceNotExist && mounted) {
+        setState(() {
+          _sources = _sources.where((s) => s.id != marker.id).toList();
+        });
+      }
+    } catch (_) {}
+    if (mounted) setState(() => _savingIndicator = false);
+  }
+
+  void _onMyTranslationChanged(String value) {
+    final src = _selectedSource;
+    if (src == null || src.isAuthor) return;
+    _myTransDebounce?.cancel();
+    _myTransDebounce = Timer(
+      const Duration(milliseconds: 500),
+      () => _saveMyTranslationNow(src.id, value),
+    );
+  }
+
+  Future<void> _saveMyTranslationNow(String sourceId, String content) async {
+    final ctrl = MoeflowScope.read(context);
+    if (!mounted) return;
+    setState(() => _savingIndicator = true);
+    try {
+      final saved = await ctrl.api.upsertMyTranslation(
+        sourceId: sourceId,
+        targetId: widget.target.id,
+        content: content,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sources = [
+          for (final s in _sources)
+            if (s.id == sourceId) s.copyWith(myTranslation: saved) else s,
+        ];
+        _savingIndicator = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  void _onSourceContentChanged(String value) {
+    final src = _selectedSource;
+    if (src == null || src.isAuthor) return;
+    _sourceContentDebounce?.cancel();
+    _sourceContentDebounce = Timer(const Duration(milliseconds: 600), () async {
+      final ctrl = MoeflowScope.read(context);
+      setState(() => _savingIndicator = true);
+      try {
+        await ctrl.api.editSource(sourceId: src.id, content: value);
+        if (!mounted) return;
+        setState(() {
+          _sources = [
+            for (final s in _sources)
+              if (s.id == src.id) s.copyWith(content: value) else s,
+          ];
+          _savingIndicator = false;
+        });
+      } catch (_) {
+        if (mounted) setState(() => _savingIndicator = false);
+      }
+    });
+  }
+
+  Future<void> _saveProofreadAndApprove(TranslationItem item, {required bool selectIt}) async {
+    final src = _selectedSource;
+    if (src == null || src.isAuthor) return;
+    final ctrl = MoeflowScope.read(context);
+    setState(() => _savingIndicator = true);
+    try {
+      final updated = await ctrl.api.editTranslation(
+        translationId: item.id,
+        proofreadContent: _proofreadCtrl.text,
+        selected: selectIt,
+      );
+      if (selectIt) {
+        final myName = ctrl.currentUser?.name ?? '';
+        if (myName.isNotEmpty) {
+          unawaited(
+            ctrl.api.updateFileRoles(fileId: _currentFile.id, proofreader: myName).catchError(
+                  (_) => _currentFile,
+                ),
+          );
+        }
+      }
+      final refreshed = await ctrl.api.getFileSources(
+        fileId: _currentFile.id,
+        targetId: widget.target.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sources = refreshed;
+        _savingIndicator = false;
+      });
+      final nextSelected = refreshed.where((s) => s.id == updated.sourceId).firstOrNull;
+      if (nextSelected != null) _selectSource(nextSelected);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _batchApproveAllBestTranslations() async {
+    final ctrl = MoeflowScope.read(context);
+    final pairs = <({String sourceId, String translationId})>[];
+    for (final s in _textSources) {
+      final best = s.bestTranslation;
+      if (best != null && !best.selected) {
+        pairs.add((sourceId: s.id, translationId: best.id));
+      }
+    }
+    if (pairs.isEmpty) return;
+
+    setState(() => _savingIndicator = true);
+    try {
+      final updatedSources = await ctrl.api.batchSelectTranslations(
+        fileId: _currentFile.id,
+        selections: pairs,
+      );
+      final myName = ctrl.currentUser?.name ?? '';
+      if (myName.isNotEmpty) {
+        unawaited(
+          ctrl.api.updateFileRoles(fileId: _currentFile.id, proofreader: myName).catchError(
+                (_) => _currentFile,
+              ),
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        _sources = updatedSources;
+        _savingIndicator = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _togglePositionType(SourceMarker marker) async {
+    if (marker.isAuthor) return;
+    final ctrl = MoeflowScope.read(context);
+    final nextType = marker.positionType == 1 ? 2 : 1;
+    setState(() {
+      _sources = [
+        for (final s in _sources)
+          if (s.id == marker.id) s.copyWith(positionType: nextType) else s,
+      ];
+    });
+    try {
+      await ctrl.api.editSource(sourceId: marker.id, positionType: nextType);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> _moveSourceRank(int textIdx, int delta) async {
+    final list = _textSources;
+    final targetIdx = textIdx + delta;
+    if (targetIdx < 0 || targetIdx >= list.length) return;
+    final moving = list[textIdx];
+    final nextIdOrEnd = delta < 0
+        ? list[targetIdx].id
+        : (targetIdx + 1 < list.length ? list[targetIdx + 1].id : 'end');
+
+    final ctrl = MoeflowScope.read(context);
+    setState(() => _savingIndicator = true);
+    try {
+      await ctrl.api.rerankSource(sourceId: moving.id, nextSourceIdOrEnd: nextIdOrEnd);
+      final refreshed = await ctrl.api.getFileSources(
+        fileId: _currentFile.id,
+        targetId: widget.target.id,
+      );
+      if (!mounted) return;
+      setState(() {
+        _sources = refreshed;
+        _savingIndicator = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  Future<void> _deleteMarker(SourceMarker marker) async {
+    if (marker.isAuthor) return;
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+    final hasTranslations = marker.myTranslation != null ||
+        marker.translations.isNotEmpty ||
+        marker.hasOtherLanguageTranslation;
+
+    if (hasTranslations) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(isZh ? '删除标号？' : 'Delete Marker?'),
+          content: Text(
+            isZh ? '该标号下已有译文，确定删除吗？' : 'This marker already has translations. Delete anyway?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(isZh ? '取消' : 'Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(isZh ? '删除' : 'Delete'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+
+    setState(() => _savingIndicator = true);
+    try {
+      await ctrl.api.deleteSource(marker.id);
+      if (!mounted) return;
+      final remaining = _sources.where((s) => s.id != marker.id).toList();
+      setState(() {
+        _sources = remaining;
+        _savingIndicator = false;
+      });
+      if (_selectedSourceId == marker.id) {
+        _selectSource(remaining.where((s) => !s.isAuthor).firstOrNull ?? remaining.firstOrNull);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _savingIndicator = false);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    }
+  }
+
+  void _insertQuickSymbol(String symbol, int cursorOffsetInside) {
+    final activeController =
+        _activeTab == _WorkbenchTab.proofread ? _proofreadCtrl : _myTransCtrl;
+    final text = activeController.text;
+    final sel = activeController.selection;
+    final start = sel.start >= 0 ? sel.start : text.length;
+    final end = sel.end >= 0 ? sel.end : text.length;
+
+    if (start != end && symbol.length == 2 && cursorOffsetInside == 1) {
+      // Wrap selected text in brackets e.g. 「selected」
+      final wrapped = '${symbol[0]}${text.substring(start, end)}${symbol[1]}';
+      final nextText = text.replaceRange(start, end, wrapped);
+      activeController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: start + wrapped.length),
+      );
+    } else {
+      final nextText = text.replaceRange(start, end, symbol);
+      activeController.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: start + cursorOffsetInside),
+      );
+    }
+
+    if (_activeTab == _WorkbenchTab.translate) {
+      _onMyTranslationChanged(activeController.text);
+    }
+  }
+
+  void _stepMarker(int delta) {
+    final list = _textSources;
+    if (list.isEmpty) return;
+    final currIdx = list.indexWhere((s) => s.id == _selectedSourceId);
+    final nextIdx = currIdx < 0 ? 0 : (currIdx + delta).clamp(0, list.length - 1);
+    _selectSource(list[nextIdx]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = MoeflowScope.of(context);
+    final tokens = MoeflowThemeTokens.of(context);
+    final isZh = ctrl.isZh;
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final pageIdx = _currentFileIndex;
+    final hasPrevPage = pageIdx > 0;
+    final hasNextPage = pageIdx >= 0 && pageIdx < widget.projectImages.length - 1;
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 4,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _currentFile.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              pageIdx >= 0
+                  ? '${pageIdx + 1} / ${widget.projectImages.length} · ${widget.target.language.displayName(isZh)}'
+                  : widget.target.language.displayName(isZh),
+              style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
+            ),
+          ],
+        ),
+        actions: [
+          if (_savingIndicator)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 8),
+              child: Center(
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+          IconButton(
+            tooltip: isZh ? '上一页' : 'Previous Page',
+            onPressed: hasPrevPage
+                ? () => _loadPage(widget.projectImages[pageIdx - 1])
+                : null,
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          IconButton(
+            tooltip: isZh ? '下一页' : 'Next Page',
+            onPressed: hasNextPage
+                ? () => _loadPage(widget.projectImages[pageIdx + 1])
+                : null,
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+          IconButton(
+            tooltip: isZh ? '切换译文气泡预览' : 'Toggle text overlay',
+            onPressed: () => setState(() => _showOverlayPreview = !_showOverlayPreview),
+            icon: Icon(
+              _showOverlayPreview ? Icons.subtitles_rounded : Icons.subtitles_off_outlined,
+              color: _showOverlayPreview ? tokens.primaryAccent : null,
+            ),
+          ),
+          if (widget.project.isWorking &&
+              widget.project.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+            IconButton(
+              tooltip: isZh ? 'AI 翻译本页' : 'AI Translate Page',
+              onPressed: () async {
+                final changed = await showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => AiTranslateSheet(
+                    files: [_currentFile],
+                    target: widget.target,
+                  ),
+                );
+                if (changed == true && mounted) {
+                  _loadPage(_currentFile);
+                }
+              },
+              icon: const Icon(Icons.auto_awesome_rounded),
+            ),
+        ],
+      ),
+      body: _error != null
+          ? MoeflowEmptyOrErrorView(
+              icon: Icons.broken_image_outlined,
+              title: isZh ? '加载页稿失败' : 'Failed to load page',
+              message: _error,
+              actionLabel: isZh ? '重试' : 'Retry',
+              onAction: () => _loadPage(_currentFile),
+              isError: true,
+            )
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final isWide = constraints.maxWidth >= 720;
+                final canvasPane = _buildCanvasSection(ctrl, tokens, isZh, isAdmin);
+                final workbenchPane = _buildWorkbenchSection(ctrl, tokens, isZh, isAdmin);
+
+                if (isWide) {
+                  return Row(
+                    children: [
+                      Expanded(flex: 58, child: canvasPane),
+                      VerticalDivider(width: 1, color: tokens.border),
+                      Expanded(flex: 42, child: workbenchPane),
+                    ],
+                  );
+                }
+
+                final canvasHeight =
+                    (constraints.maxHeight * _portraitCanvasFraction).clamp(180.0, constraints.maxHeight - 210.0);
+
+                return Column(
+                  children: [
+                    SizedBox(height: canvasHeight, child: canvasPane),
+                    // Resizable Drag Handle
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragUpdate: (d) {
+                        setState(() {
+                          _portraitCanvasFraction =
+                              ((canvasHeight + d.delta.dy) / constraints.maxHeight)
+                                  .clamp(0.26, 0.72);
+                        });
+                      },
+                      child: Container(
+                        height: 18,
+                        color: tokens.elevated,
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: tokens.borderStrong,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(child: workbenchPane),
+                  ],
+                );
+              },
+            ),
+    );
+  }
+
+  Widget _buildCanvasSection(
+    MoeflowAppController ctrl,
+    MoeflowThemeTokens tokens,
+    bool isZh,
+    bool isAdmin,
+  ) {
+    final imageUrl = ctrl.api.resolveUrl(_currentFile.url);
+    final canAddLabel =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.addLabel, isSiteAdmin: isAdmin);
+    final canMoveLabel =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.moveLabel, isSiteAdmin: isAdmin);
+
+    return Container(
+      color: tokens.canvas,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          LayoutBuilder(
+            builder: (context, box) {
+              final natural = _naturalImageSize ?? const Size(1000, 1414);
+              final fitted = applyBoxFit(BoxFit.contain, natural, box.biggest);
+              final destSize = fitted.destination;
+              final topLeft = Offset(
+                (box.maxWidth - destSize.width) / 2.0,
+                (box.maxHeight - destSize.height) / 2.0,
+              );
+
+              return InteractiveViewer(
+                transformationController: _zoomCtrl,
+                minScale: 0.8,
+                maxScale: 6.0,
+                panEnabled: _canvasTool == _CanvasTool.panSelect,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTapUp: _canvasTool != _CanvasTool.panSelect
+                      ? (details) => _handleCanvasTapUp(details, destSize, topLeft)
+                      : null,
+                  child: Stack(
+                    children: [
+                      Positioned(
+                        left: topLeft.dx,
+                        top: topLeft.dy,
+                        width: destSize.width,
+                        height: destSize.height,
+                        child: imageUrl.isEmpty
+                            ? ColoredBox(color: tokens.elevated)
+                            : CachedNetworkImage(
+                                imageUrl: imageUrl,
+                                fit: BoxFit.fill,
+                                placeholder: (_, _) => const Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                                errorWidget: (_, _, _) => Center(
+                                  child: Icon(
+                                    Icons.broken_image_outlined,
+                                    size: 40,
+                                    color: tokens.textMuted,
+                                  ),
+                                ),
+                              ),
+                      ),
+
+                      // Overlay all Source Markers
+                      for (int i = 0; i < _sources.length; i++)
+                        _buildMarkerOverlayItem(
+                          marker: _sources[i],
+                          displayNumber: _sources[i].isAuthor ? null : (i + 1),
+                          destSize: destSize,
+                          topLeft: topLeft,
+                          tokens: tokens,
+                          canMoveLabel: canMoveLabel,
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+
+          // Floating Touch Tool Strip (Bottom-Left of Canvas)
+          Positioned(
+            left: 10,
+            bottom: 10,
+            child: Card(
+              elevation: 2,
+              margin: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(24),
+                side: BorderSide(color: tokens.border),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ToolModeChip(
+                      icon: Icons.pan_tool_alt_outlined,
+                      label: isZh ? '浏览' : 'Pan',
+                      selected: _canvasTool == _CanvasTool.panSelect,
+                      activeColor: tokens.primaryAccent,
+                      onTap: () => setState(() => _canvasTool = _CanvasTool.panSelect),
+                    ),
+                    if (canAddLabel) ...[
+                      const SizedBox(width: 4),
+                      _ToolModeChip(
+                        icon: Icons.add_location_alt_outlined,
+                        label: isZh ? '+框内' : '+In',
+                        selected: _canvasTool == _CanvasTool.addInside,
+                        activeColor: tokens.insideMarkerColor,
+                        onTap: () => setState(() => _canvasTool = _CanvasTool.addInside),
+                      ),
+                      const SizedBox(width: 4),
+                      _ToolModeChip(
+                        icon: Icons.pin_drop_outlined,
+                        label: isZh ? '+框外' : '+Out',
+                        selected: _canvasTool == _CanvasTool.addOutside,
+                        activeColor: tokens.outsideMarkerColor,
+                        onTap: () => setState(() => _canvasTool = _CanvasTool.addOutside),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // Zoom Controls (Bottom-Right of Canvas)
+          Positioned(
+            right: 10,
+            bottom: 10,
+            child: Card(
+              elevation: 2,
+              margin: EdgeInsets.zero,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: tokens.border),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _zoomBy(0.8),
+                    icon: const Icon(Icons.remove_rounded, size: 18),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _resetZoom,
+                    tooltip: isZh ? '适应窗口' : 'Fit',
+                    icon: const Icon(Icons.fit_screen_outlined, size: 17),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _zoomBy(1.25),
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMarkerOverlayItem({
+    required SourceMarker marker,
+    required int? displayNumber,
+    required Size destSize,
+    required Offset topLeft,
+    required MoeflowThemeTokens tokens,
+    required bool canMoveLabel,
+  }) {
+    final isSelected = marker.id == _selectedSourceId;
+    final px = topLeft.dx + marker.x * destSize.width;
+    final py = topLeft.dy + marker.y * destSize.height;
+
+    final badgeColor = marker.isAuthor
+        ? tokens.authorMarkerColor
+        : marker.isOutside
+            ? tokens.outsideMarkerColor
+            : tokens.insideMarkerColor;
+
+    final badgeSize = isSelected ? 30.0 : 25.0;
+    // Author marker expands from top-left so (0.01, 0.01) is never clipped
+    final left = marker.isAuthor ? px : px - badgeSize / 2;
+    final top = marker.isAuthor ? py : py - badgeSize / 2;
+
+    final previewText = marker.isAuthor
+        ? marker.content
+        : (marker.bestTranslation?.displayText ?? '');
+
+    return Positioned(
+      left: left,
+      top: top,
+      child: GestureDetector(
+        onTap: () => _selectSource(marker),
+        onPanUpdate: (!marker.isAuthor && canMoveLabel && isSelected)
+            ? (details) {
+                final nextX =
+                    (marker.x + details.delta.dx / destSize.width).clamp(0.0, 1.0);
+                final nextY =
+                    (marker.y + details.delta.dy / destSize.height).clamp(0.0, 1.0);
+                setState(() {
+                  _sources = [
+                    for (final s in _sources)
+                      if (s.id == marker.id) s.copyWith(x: nextX, y: nextY) else s,
+                  ];
+                });
+              }
+            : null,
+        onPanEnd: (!marker.isAuthor && canMoveLabel && isSelected)
+            ? (_) {
+                final latest = _sources.where((s) => s.id == marker.id).firstOrNull;
+                if (latest != null) _persistMarkerMove(latest);
+              }
+            : null,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: badgeSize,
+              height: badgeSize,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: badgeColor.withValues(alpha: isSelected ? 1.0 : 0.85),
+                borderRadius: BorderRadius.circular(
+                  marker.isOutside ? 7 : badgeSize / 2,
+                ),
+                border: Border.all(
+                  color: Colors.white,
+                  width: isSelected ? 2.4 : 1.4,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.35),
+                    blurRadius: isSelected ? 8 : 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Text(
+                marker.isAuthor ? '作' : '${displayNumber ?? ''}',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isSelected ? 12.5 : 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            if (marker.isChecked && !marker.isAuthor)
+              Transform.translate(
+                offset: const Offset(-6, -4),
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: BoxDecoration(
+                    color: tokens.successColor,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.white, width: 1.2),
+                  ),
+                  child: const Icon(Icons.check, size: 8, color: Colors.white),
+                ),
+              ),
+            if ((_showOverlayPreview || (isSelected && previewText.isNotEmpty)) &&
+                previewText.trim().isNotEmpty) ...[
+              const SizedBox(width: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 165),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.78),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Text(
+                    previewText,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 11, height: 1.25),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWorkbenchSection(
+    MoeflowAppController ctrl,
+    MoeflowThemeTokens tokens,
+    bool isZh,
+    bool isAdmin,
+  ) {
+    if (_loadingSources) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    return Container(
+      color: tokens.surface,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Mode Switcher Bar (Translate / Proofread / Overview)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SegmentedButton<_WorkbenchTab>(
+                    segments: [
+                      ButtonSegment(
+                        value: _WorkbenchTab.translate,
+                        label: Text(ctrl.strings.t('editor.modeTranslate')),
+                      ),
+                      if (widget.project.withProofread)
+                        ButtonSegment(
+                          value: _WorkbenchTab.proofread,
+                          label: Text(ctrl.strings.t('editor.modeProofread')),
+                        ),
+                      ButtonSegment(
+                        value: _WorkbenchTab.overview,
+                        label: Text(ctrl.strings.t('editor.modeOverview')),
+                      ),
+                    ],
+                    selected: {
+                      (!widget.project.withProofread && _activeTab == _WorkbenchTab.proofread)
+                          ? _WorkbenchTab.translate
+                          : _activeTab,
+                    },
+                    onSelectionChanged: (sel) => setState(() => _activeTab = sel.first),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Quick Numbered Marker Strip for 1-Tap Jumping
+          if (_sources.isNotEmpty)
+            SizedBox(
+              height: 38,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                itemCount: _sources.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (context, idx) {
+                  final s = _sources[idx];
+                  final selected = s.id == _selectedSourceId;
+                  final label = s.isAuthor ? (isZh ? '作' : 'AU') : '#${idx + 1}';
+                  return ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      '$label${s.isChecked ? '✓' : (s.isTranslated ? '·' : '')}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    selected: selected,
+                    onSelected: (_) => _selectSource(s),
+                  );
+                },
+              ),
+            ),
+
+          Divider(height: 10, color: tokens.border),
+
+          Expanded(
+            child: switch (_activeTab) {
+              _WorkbenchTab.translate => _buildTranslatePane(tokens, isZh, isAdmin),
+              _WorkbenchTab.proofread => _buildProofreadPane(tokens, isZh, isAdmin),
+              _WorkbenchTab.overview => _buildOverviewPane(tokens, isZh, isAdmin),
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuickPunctuationBar(MoeflowThemeTokens tokens) {
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _quickPunctuations.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (_, idx) {
+          final p = _quickPunctuations[idx];
+          return OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              minimumSize: const Size(38, 34),
+            ),
+            onPressed: () => _insertQuickSymbol(p.$2, p.$3),
+            child: Text(p.$1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildTranslatePane(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+    final src = _selectedSource;
+    if (src == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            isZh
+                ? '尚无标号。切换画布左下角「+框内 / +框外」点击气泡即可添加标号！'
+                : 'No markers yet. Select "+In" or "+Out" on the canvas and tap speech bubbles to add markers!',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: tokens.textMuted),
+          ),
+        ),
+      );
+    }
+
+    if (src.isAuthor) {
+      return Padding(
+        padding: const EdgeInsets.all(16),
+        child: MoeflowPrismCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isZh ? '作者信息标号（只读 · 导出为第 3 组）' : 'Author Credit Marker (Read-only · Group 3)',
+                style: TextStyle(
+                  color: tokens.authorMarkerColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(src.content, style: TextStyle(color: tokens.textPrimary, fontSize: 14)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final canEditTra =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin);
+    final canEditSrc =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.moveLabel, isSiteAdmin: isAdmin);
+    final displayIdx = _textSources.indexWhere((s) => s.id == src.id) + 1;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: BoxDecoration(
+                  color: src.isOutside ? tokens.outsideMarkerColor : tokens.insideMarkerColor,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '#$displayIdx · ${src.isOutside ? (isZh ? '框外' : 'OUT') : (isZh ? '框内' : 'IN')}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (canEditSrc)
+                TextButton.icon(
+                  onPressed: () => _togglePositionType(src),
+                  icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: Text(isZh ? '切换框内/外' : 'Flip In/Out', style: const TextStyle(fontSize: 12)),
+                ),
+              const Spacer(),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: isZh ? '上一条标号' : 'Prev marker',
+                onPressed: () => _stepMarker(-1),
+                icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: isZh ? '下一条标号' : 'Next marker',
+                onPressed: () => _stepMarker(1),
+                icon: const Icon(Icons.arrow_downward_rounded, size: 18),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+
+          // Quick Punctuation Bar
+          if (canEditTra) ...[
+            _buildQuickPunctuationBar(tokens),
+            const SizedBox(height: 10),
+          ],
+
+          // My Translation Input
+          TextField(
+            controller: _myTransCtrl,
+            focusNode: _myTransFocus,
+            enabled: canEditTra,
+            minLines: 2,
+            maxLines: 4,
+            onChanged: _onMyTranslationChanged,
+            decoration: InputDecoration(
+              labelText: isZh ? '我的翻译（自动保存）' : 'My Translation (auto-saves)',
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+
+          // OCR / Original Source Text
+          TextField(
+            controller: _sourceTextCtrl,
+            enabled: canEditSrc,
+            minLines: 1,
+            maxLines: 3,
+            onChanged: _onSourceContentChanged,
+            decoration: InputDecoration(
+              labelText: isZh ? '原文 / OCR 识别文本' : 'Original / OCR Text',
+              isDense: true,
+            ),
+          ),
+
+          // Teammates' Translations
+          if (src.translations.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              isZh ? '其他成员译文' : 'Teammates\' Translations',
+              style: TextStyle(
+                color: tokens.textSecondary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            for (final tr in src.translations)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: tokens.elevated,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: tr.selected ? tokens.successColor : tokens.border,
+                  ),
+                ),
+                child: Text(
+                  '${tr.user?.name ?? 'User'}: ${tr.displayText}',
+                  style: TextStyle(color: tokens.textPrimary, fontSize: 13),
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProofreadPane(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+    final canProofread = widget.project.isWorking &&
+        (widget.project.can(MoeflowPermissions.proofreadTra, isSiteAdmin: isAdmin) ||
+            widget.project.can(MoeflowPermissions.checkTra, isSiteAdmin: isAdmin));
+    final src = _selectedSource;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 4, 14, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (canProofread)
+            Align(
+              alignment: Alignment.centerRight,
+              child: OutlinedButton.icon(
+                onPressed: _batchApproveAllBestTranslations,
+                icon: const Icon(Icons.done_all_rounded, size: 17),
+                label: Text(
+                  isZh ? '一键全页采纳已有译文' : 'Batch Approve All Translated',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          if (src == null || src.isAuthor)
+            Text(
+              isZh ? '请选择一条普通标号进行校对。' : 'Select a text marker to proofread.',
+              style: TextStyle(color: tokens.textMuted),
+            )
+          else if (src.allTranslations.isEmpty)
+            Text(
+              isZh ? '该标号暂无待校对译文。' : 'No candidate translations on this marker yet.',
+              style: TextStyle(color: tokens.textMuted),
+            )
+          else ...[
+            if (canProofread) ...[
+              _buildQuickPunctuationBar(tokens),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              controller: _proofreadCtrl,
+              focusNode: _proofreadFocus,
+              enabled: canProofread,
+              minLines: 2,
+              maxLines: 4,
+              decoration: InputDecoration(
+                labelText: isZh ? '校对定稿内容' : 'Proofread Final Text',
+                alignLabelWithHint: true,
+              ),
+            ),
+            const SizedBox(height: 12),
+            for (final tr in src.allTranslations)
+              MoeflowPrismCard(
+                margin: const EdgeInsets.only(bottom: 8),
+                isTypesetCompleted: tr.selected,
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tr.user?.name ?? (isZh ? '译者' : 'Translator'),
+                            style: TextStyle(
+                              color: tokens.textMuted,
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            tr.content,
+                            style: TextStyle(color: tokens.textPrimary, fontSize: 13.5),
+                          ),
+                          if (tr.proofreadContent.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '${isZh ? '校改' : 'PR'}: ${tr.proofreadContent}',
+                              style: TextStyle(
+                                color: tokens.focusRing,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (canProofread)
+                      FilledButton.tonalIcon(
+                        onPressed: () =>
+                            _saveProofreadAndApprove(tr, selectIt: !tr.selected),
+                        icon: Icon(
+                          tr.selected
+                              ? Icons.check_circle_rounded
+                              : Icons.check_circle_outline_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                          tr.selected
+                              ? (isZh ? '已采纳' : 'Approved')
+                              : (isZh ? '保存并采纳' : 'Approve'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOverviewPane(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+    final canRerank =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.addLabel, isSiteAdmin: isAdmin);
+    final canDelete =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.deleteLabel, isSiteAdmin: isAdmin);
+    final textCount = _textSources.length;
+
+    if (_sources.isEmpty) {
+      return Center(
+        child: Text(
+          isZh ? '当前页暂无任何标号' : 'No markers on this page',
+          style: TextStyle(color: tokens.textMuted),
+        ),
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+      itemCount: _sources.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, idx) {
+        final s = _sources[idx];
+        final isSelected = s.id == _selectedSourceId;
+        final textIdx = s.isAuthor ? -1 : _textSources.indexWhere((t) => t.id == s.id);
+        final summary = s.isAuthor
+            ? s.content
+            : (s.bestTranslation?.displayText ??
+                (s.content.isNotEmpty ? s.content : (isZh ? '（未翻译）' : '(Untranslated)')));
+
+        return MoeflowPrismCard(
+          isSelected: isSelected,
+          onTap: () => _selectSource(s),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: s.isAuthor
+                      ? tokens.authorMarkerColor
+                      : s.isOutside
+                          ? tokens.outsideMarkerColor
+                          : tokens.insideMarkerColor,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  s.isAuthor ? (isZh ? '作者信息' : 'Author') : '#${textIdx + 1}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  summary,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: tokens.textPrimary, fontSize: 13),
+                ),
+              ),
+              if (!s.isAuthor) ...[
+                if (canRerank) ...[
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: textIdx > 0 ? () => _moveSourceRank(textIdx, -1) : null,
+                    icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 19),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed:
+                        textIdx < textCount - 1 ? () => _moveSourceRank(textIdx, 1) : null,
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 19),
+                  ),
+                ],
+                if (canDelete)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _deleteMarker(s),
+                    icon: Icon(Icons.delete_outline_rounded, size: 18, color: tokens.errorColor),
+                  ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ToolModeChip extends StatelessWidget {
+  const _ToolModeChip({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.activeColor,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final Color activeColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = MoeflowThemeTokens.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? activeColor : Colors.transparent,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 16,
+              color: selected ? Colors.white : tokens.textPrimary,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : tokens.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

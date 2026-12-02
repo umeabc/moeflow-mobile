@@ -1,0 +1,765 @@
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models/moeflow_models.dart';
+import '../../core/network/moeflow_api_exception.dart';
+import '../../core/state/app_controller.dart';
+import '../../core/theme/moeflow_palette.dart';
+import '../../shared/widgets/moeflow_chrome.dart';
+import '../editor/manga_editor_screen.dart';
+import 'ai_translate_sheet.dart';
+import 'export_drawer_sheet.dart';
+import 'file_card_widget.dart';
+import 'social_import_sheet.dart';
+
+class ProjectDetailScreen extends StatefulWidget {
+  const ProjectDetailScreen({
+    super.key,
+    required this.projectId,
+    this.initialProject,
+    this.initialHighlightFileName,
+  });
+
+  final String projectId;
+  final MoeflowProject? initialProject;
+  final String? initialHighlightFileName;
+
+  @override
+  State<ProjectDetailScreen> createState() => _ProjectDetailScreenState();
+}
+
+class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
+  late final TextEditingController _fileSearchCtrl;
+  MoeflowProject? _project;
+  List<MoeflowTarget> _targets = const [];
+  MoeflowTarget? _selectedTarget;
+  List<MoeflowFile> _files = const [];
+
+  bool _loading = true;
+  bool _uploading = false;
+  int _uploadDone = 0;
+  int _uploadTotal = 0;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _project = widget.initialProject;
+    _fileSearchCtrl = TextEditingController(text: widget.initialHighlightFileName ?? '');
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadProjectAndFiles());
+  }
+
+  @override
+  void dispose() {
+    _fileSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadProjectAndFiles() async {
+    if (!mounted) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final ctrl = MoeflowScope.read(context);
+      final projFut = ctrl.api.getProject(widget.projectId);
+      final targetsFut = ctrl.api.getProjectTargets(widget.projectId);
+      final results = await Future.wait([projFut, targetsFut]);
+      if (!mounted) return;
+
+      final proj = results[0] as MoeflowProject;
+      final targets = results[1] as List<MoeflowTarget>;
+      final chosenTarget = _selectedTarget != null
+          ? targets.where((t) => t.id == _selectedTarget!.id).firstOrNull ?? targets.firstOrNull
+          : targets.firstOrNull;
+
+      var files = <MoeflowFile>[];
+      if (chosenTarget != null) {
+        final filePage = await ctrl.api.getProjectFiles(
+          projectId: proj.id,
+          targetId: chosenTarget.id,
+          word: _fileSearchCtrl.text,
+          limit: 100,
+        );
+        files = filePage.items;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _project = proj;
+        _targets = targets;
+        _selectedTarget = chosenTarget;
+        _files = files;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _reloadFilesOnly() async {
+    final proj = _project;
+    final target = _selectedTarget;
+    if (proj == null || target == null) return;
+    setState(() => _loading = true);
+    try {
+      final ctrl = MoeflowScope.read(context);
+      final page = await ctrl.api.getProjectFiles(
+        projectId: proj.id,
+        targetId: target.id,
+        word: _fileSearchCtrl.text,
+        limit: 100,
+      );
+      if (!mounted) return;
+      setState(() => _files = page.items);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _pickAndUploadImages() async {
+    final proj = _project;
+    if (proj == null) return;
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+
+    final picker = ImagePicker();
+    final picked = await picker.pickMultiImage();
+    if (picked.isEmpty || !mounted) return;
+
+    setState(() {
+      _uploading = true;
+      _uploadDone = 0;
+      _uploadTotal = picked.length;
+    });
+
+    final dupMessages = <String>[];
+    final errors = <String>[];
+
+    for (final xf in picked) {
+      if (!mounted) break;
+      try {
+        final bytes = await xf.readAsBytes();
+        if (bytes.isEmpty) continue;
+        await ctrl.api.uploadProjectImage(
+          projectId: proj.id,
+          fileName: xf.name,
+          bytes: bytes,
+        );
+      } on MoeflowApiException catch (e) {
+        if (e.isDuplicateFile) {
+          dupMessages.add('${xf.name}: ${e.message}');
+        } else {
+          errors.add('${xf.name}: ${e.message}');
+        }
+      } catch (e) {
+        errors.add('${xf.name}: $e');
+      } finally {
+        if (mounted) setState(() => _uploadDone++);
+      }
+    }
+
+    if (!mounted) return;
+    setState(() => _uploading = false);
+    await _loadProjectAndFiles();
+
+    if (!mounted) return;
+    if (dupMessages.isNotEmpty || errors.isNotEmpty) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(isZh ? '上传结果提示' : 'Upload Summary'),
+          content: SingleChildScrollView(
+            child: Text([
+              if (dupMessages.isNotEmpty) ...[
+                isZh ? '【团队级 MD5 重复提醒】' : '[Team MD5 Duplicates]',
+                ...dupMessages,
+              ],
+              if (errors.isNotEmpty) ...[
+                isZh ? '【上传失败】' : '[Errors]',
+                ...errors,
+              ],
+            ].join('\n')),
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: Text(isZh ? '知道了' : 'OK'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
+  Future<void> _showProjectSettingsSheet() async {
+    final proj = _project;
+    if (proj == null) return;
+    final updated = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _ProjectSettingsAndAuthorTemplateSheet(project: proj),
+    );
+    if (updated == true && mounted) {
+      await _loadProjectAndFiles();
+    }
+  }
+
+  Future<void> _openEditor(MoeflowFile file) async {
+    final proj = _project;
+    final target = _selectedTarget;
+    if (proj == null || target == null) return;
+    final imageFiles =
+        _files.where((f) => f.isImage && f.availableInProject && !f.isBlocked && !f.isWaitingUpload).toList();
+
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MangaEditorScreen(
+          project: proj,
+          target: target,
+          initialFile: file,
+          projectImages: imageFiles.isNotEmpty ? imageFiles : [file],
+        ),
+      ),
+    );
+    if (mounted) {
+      await _loadProjectAndFiles();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = MoeflowScope.of(context);
+    final tokens = MoeflowThemeTokens.of(context);
+    final isZh = ctrl.isZh;
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final proj = _project;
+    final target = _selectedTarget;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(proj?.name ?? (isZh ? '项目详情' : 'Project')),
+        actions: [
+          if (proj != null &&
+              target != null &&
+              proj.isWorking &&
+              _files.isNotEmpty &&
+              proj.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+            IconButton(
+              tooltip: isZh ? 'AI 批量机翻' : 'AI Batch Translate',
+              onPressed: () async {
+                final changed = await showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => AiTranslateSheet(
+                    files: _files.where((f) => f.isImage && !f.isBlocked).toList(),
+                    target: target,
+                  ),
+                );
+                if (changed == true && mounted) {
+                  _loadProjectAndFiles();
+                }
+              },
+              icon: const Icon(Icons.auto_awesome_rounded),
+            ),
+          if (proj != null &&
+              target != null &&
+              proj.can(MoeflowPermissions.outputTra, isSiteAdmin: isAdmin))
+            IconButton(
+              tooltip: isZh ? '导出译制包' : 'Export',
+              onPressed: () async {
+                await showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (_) => ExportDrawerSheet(project: proj, target: target),
+                );
+                if (mounted) _loadProjectAndFiles();
+              },
+              icon: const Icon(Icons.archive_outlined),
+            ),
+          if (proj != null)
+            IconButton(
+              tooltip: isZh ? '项目设置与作者模板' : 'Project Settings',
+              onPressed: _showProjectSettingsSheet,
+              icon: const Icon(Icons.tune_rounded),
+            ),
+        ],
+      ),
+      floatingActionButton: proj != null &&
+              proj.isWorking &&
+              proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin)
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                FloatingActionButton.small(
+                  heroTag: 'social_import_fab',
+                  tooltip: isZh ? '社媒/链接导入' : 'Import from X/Pixiv/URL',
+                  onPressed: () async {
+                    final refreshed = await showModalBottomSheet<bool>(
+                      context: context,
+                      isScrollControlled: true,
+                      useSafeArea: true,
+                      builder: (_) => SocialImportSheet(projectId: proj.id),
+                    );
+                    if (refreshed == true && mounted) {
+                      _loadProjectAndFiles();
+                    }
+                  },
+                  child: const Icon(Icons.add_link_rounded),
+                ),
+                const SizedBox(height: 10),
+                FloatingActionButton.extended(
+                  heroTag: 'upload_pages_fab',
+                  onPressed: _uploading ? null : _pickAndUploadImages,
+                  icon: const Icon(Icons.upload_file_rounded),
+                  label: Text(
+                    _uploading
+                        ? '$_uploadDone/$_uploadTotal'
+                        : (isZh ? '上传页稿' : 'Upload Pages'),
+                  ),
+                ),
+              ],
+            )
+          : null,
+      body: _error != null && proj == null
+          ? MoeflowEmptyOrErrorView(
+              icon: Icons.error_outline_rounded,
+              title: isZh ? '无法打开项目' : 'Could not load project',
+              message: _error,
+              actionLabel: isZh ? '重试' : 'Retry',
+              onAction: _loadProjectAndFiles,
+              isError: true,
+            )
+          : Column(
+              children: [
+                if (_uploading)
+                  LinearProgressIndicator(
+                    value: _uploadTotal > 0 ? _uploadDone / _uploadTotal : null,
+                  ),
+
+                // Project Mode + Target Language + Filter Bar
+                if (proj != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            ProjectModeBadge(
+                              withProofread: proj.withProofread,
+                              withAuthor: proj.withAuthor,
+                              localeCode: ctrl.localeCode,
+                            ),
+                            const SizedBox(width: 8),
+                            if (proj.isArchived)
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
+                                  isZh ? '已归档（只读）' : 'Archived (Read-only)',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            const Spacer(),
+                            if (_targets.isNotEmpty)
+                              DropdownButton<String>(
+                                value: target?.id,
+                                underline: const SizedBox.shrink(),
+                                items: [
+                                  for (final t in _targets)
+                                    DropdownMenuItem(
+                                      value: t.id,
+                                      child: Text(
+                                        '→ ${t.language.displayName(isZh)}',
+                                        style: TextStyle(
+                                          color: tokens.textPrimary,
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 13.5,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                                onChanged: (nextId) {
+                                  final next = _targets.where((t) => t.id == nextId).firstOrNull;
+                                  if (next != null && next.id != target?.id) {
+                                    setState(() => _selectedTarget = next);
+                                    _reloadFilesOnly();
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        TextField(
+                          controller: _fileSearchCtrl,
+                          decoration: InputDecoration(
+                            hintText: isZh ? '按页稿文件名筛选…' : 'Filter pages by filename…',
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            isDense: true,
+                            suffixIcon: _fileSearchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    onPressed: () {
+                                      _fileSearchCtrl.clear();
+                                      _reloadFilesOnly();
+                                    },
+                                    icon: const Icon(Icons.clear_rounded, size: 18),
+                                  )
+                                : null,
+                          ),
+                          onSubmitted: (_) => _reloadFilesOnly(),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                Expanded(
+                  child: _loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _files.isEmpty
+                          ? MoeflowEmptyOrErrorView(
+                              icon: Icons.collections_outlined,
+                              title: isZh ? '暂无页稿' : 'No Manga Pages Yet',
+                              message: isZh
+                                  ? '点击右下角上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。'
+                                  : 'Tap Upload Pages or use the link button to import from X, Bluesky, or Pixiv.',
+                            )
+                          : RefreshIndicator(
+                              onRefresh: _loadProjectAndFiles,
+                              child: ListView.separated(
+                                padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
+                                itemCount: _files.length,
+                                separatorBuilder: (_, _) => const SizedBox(height: 12),
+                                itemBuilder: (context, idx) {
+                                  final f = _files[idx];
+                                  return FileCardWidget(
+                                    file: f,
+                                    project: proj!,
+                                    onOpenEditor: () => _openEditor(f),
+                                    onFileUpdated: (updated) {
+                                      setState(() {
+                                        _files = [
+                                          for (final item in _files)
+                                            if (item.id == updated.id) updated else item,
+                                        ];
+                                      });
+                                    },
+                                    onFileDeleted: () {
+                                      setState(() {
+                                        _files = _files.where((item) => item.id != f.id).toList();
+                                      });
+                                    },
+                                  );
+                                },
+                              ),
+                            ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+/// Project Settings & `author_label_template` Live Preview Sheet (`irohamod` feature).
+class _ProjectSettingsAndAuthorTemplateSheet extends StatefulWidget {
+  const _ProjectSettingsAndAuthorTemplateSheet({required this.project});
+
+  final MoeflowProject project;
+
+  @override
+  State<_ProjectSettingsAndAuthorTemplateSheet> createState() =>
+      _ProjectSettingsAndAuthorTemplateSheetState();
+}
+
+class _ProjectSettingsAndAuthorTemplateSheetState
+    extends State<_ProjectSettingsAndAuthorTemplateSheet> {
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _introCtrl;
+  late final TextEditingController _templateCtrl;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.project.name);
+    _introCtrl = TextEditingController(text: widget.project.intro);
+    _templateCtrl = TextEditingController(text: widget.project.authorLabelTemplate);
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _introCtrl.dispose();
+    _templateCtrl.dispose();
+    super.dispose();
+  }
+
+  void _insertToken(String token) {
+    final text = _templateCtrl.text;
+    final sel = _templateCtrl.selection;
+    final start = sel.start >= 0 ? sel.start : text.length;
+    final end = sel.end >= 0 ? sel.end : text.length;
+    final updated = text.replaceRange(start, end, token);
+    _templateCtrl.value = TextEditingValue(
+      text: updated,
+      selection: TextSelection.collapsed(offset: start + token.length),
+    );
+    setState(() {});
+  }
+
+  Future<void> _saveSettings() async {
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+    if (widget.project.withAuthor) {
+      final invalid = AuthorTemplateHelper.findInvalidTokens(_templateCtrl.text);
+      if (invalid.isNotEmpty) {
+        setState(() {
+          _error = isZh
+              ? '不支持的占位符：${invalid.join(', ')}（仅限 {翻译}、{嵌字}、{原作者}）'
+              : 'Unsupported placeholders: ${invalid.join(', ')}';
+        });
+        return;
+      }
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await ctrl.api.updateProject(
+        projectId: widget.project.id,
+        name: _nameCtrl.text,
+        intro: _introCtrl.text,
+        authorLabelTemplate: widget.project.withAuthor ? _templateCtrl.text : null,
+      );
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _error = e.toString();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = MoeflowScope.of(context);
+    final tokens = MoeflowThemeTokens.of(context);
+    final isZh = ctrl.isZh;
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final canChange = widget.project.can(MoeflowPermissions.changeGroup, isSiteAdmin: isAdmin);
+    final canFinish = widget.project.can(MoeflowPermissions.finishProject, isSiteAdmin: isAdmin);
+
+    final previewText = AuthorTemplateHelper.renderPreview(
+      template: _templateCtrl.text,
+      translator: '星野、白子',
+      typesetter: '日奈',
+      originalAuthor: '@blue_archive_jp',
+    );
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              isZh ? '项目设置' : 'Project Settings',
+              style: TextStyle(
+                color: tokens.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (_error != null) ...[
+              Text(_error!, style: TextStyle(color: tokens.errorColor, fontSize: 13)),
+              const SizedBox(height: 10),
+            ],
+            TextField(
+              controller: _nameCtrl,
+              enabled: canChange && widget.project.isWorking,
+              decoration: InputDecoration(labelText: isZh ? '项目名称' : 'Project Name'),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _introCtrl,
+              enabled: canChange && widget.project.isWorking,
+              maxLines: 2,
+              decoration: InputDecoration(labelText: isZh ? '项目简介' : 'Project Intro'),
+            ),
+
+            // Author Label Template Editor (when withAuthor == true)
+            if (widget.project.withAuthor) ...[
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    isZh ? '作者信息模板（LabelPlus 第 3 组）' : 'Author Credit Template (Group 3)',
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    '${_templateCtrl.text.length}/1000',
+                    style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final tok in const ['{翻译}', '{嵌字}', '{原作者}'])
+                    ActionChip(
+                      label: Text(tok, style: const TextStyle(fontSize: 12)),
+                      onPressed: canChange && widget.project.isWorking
+                          ? () => _insertToken(tok)
+                          : null,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _templateCtrl,
+                enabled: canChange && widget.project.isWorking,
+                maxLines: 4,
+                maxLength: 1000,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: isZh
+                      ? '例如：\n原作者：{原作者}\n翻译：{翻译}  嵌字：{嵌字}\nB站@BA校委会'
+                      : 'e.g.\nArtist: {原作者}\nTL: {翻译}  TS: {嵌字}',
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: tokens.elevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: tokens.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isZh ? '实时示例预览：' : 'Live Sample Preview:',
+                      style: TextStyle(
+                        color: tokens.authorMarkerColor,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      previewText.isNotEmpty ? previewText : '—',
+                      style: TextStyle(color: tokens.textPrimary, fontSize: 12.5, height: 1.4),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
+            if (canChange && widget.project.isWorking) ...[
+              const SizedBox(height: 16),
+              MoeflowGradientButton(
+                label: isZh ? '保存项目设置' : 'Save Settings',
+                icon: Icons.check_rounded,
+                isLoading: _saving,
+                expanded: true,
+                onPressed: _saveSettings,
+              ),
+            ],
+
+            // Lifecycle Actions (Archive / Unarchive / Finish / Resume)
+            if (canFinish) ...[
+              const SizedBox(height: 18),
+              Divider(color: tokens.border),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (widget.project.isWorking)
+                    OutlinedButton.icon(
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              setState(() => _saving = true);
+                              try {
+                                await ctrl.api.archiveProject(widget.project.id);
+                                if (context.mounted) Navigator.of(context).pop(true);
+                              } catch (e) {
+                                setState(() {
+                                  _saving = false;
+                                  _error = e.toString();
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.inventory_2_outlined, size: 17),
+                      label: Text(isZh ? '归档项目（保留图片只读）' : 'Archive (Keep Images)'),
+                    ),
+                  if (widget.project.isArchived)
+                    OutlinedButton.icon(
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              setState(() => _saving = true);
+                              try {
+                                await ctrl.api.unarchiveProject(widget.project.id);
+                                if (context.mounted) Navigator.of(context).pop(true);
+                              } catch (e) {
+                                setState(() {
+                                  _saving = false;
+                                  _error = e.toString();
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.unarchive_outlined, size: 17),
+                      label: Text(isZh ? '取消归档并继续协作' : 'Unarchive Project'),
+                    ),
+                  if (widget.project.isFinished)
+                    OutlinedButton.icon(
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              setState(() => _saving = true);
+                              try {
+                                await ctrl.api.resumeProject(widget.project.id);
+                                if (context.mounted) Navigator.of(context).pop(true);
+                              } catch (e) {
+                                setState(() {
+                                  _saving = false;
+                                  _error = e.toString();
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                      label: Text(isZh ? '恢复已完结项目' : 'Resume Finished Project'),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

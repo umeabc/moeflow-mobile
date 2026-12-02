@@ -1,0 +1,602 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/models/moeflow_models.dart';
+import '../../core/network/moeflow_api_exception.dart';
+import '../../core/state/app_controller.dart';
+import '../../core/theme/moeflow_palette.dart';
+import '../../shared/widgets/moeflow_chrome.dart';
+import '../../shared/widgets/theme_picker_sheet.dart';
+
+class ServerAndLoginScreen extends StatefulWidget {
+  const ServerAndLoginScreen({super.key});
+
+  @override
+  State<ServerAndLoginScreen> createState() => _ServerAndLoginScreenState();
+}
+
+class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
+  late final TextEditingController _serverUrlCtrl;
+  final TextEditingController _emailCtrl = TextEditingController();
+  final TextEditingController _usernameCtrl = TextEditingController();
+  final TextEditingController _passwordCtrl = TextEditingController();
+  final TextEditingController _captchaCtrl = TextEditingController();
+  final TextEditingController _inviteCodeCtrl = TextEditingController();
+
+  bool _isRegisterTab = false;
+  bool _obscurePassword = true;
+  bool _probingServer = false;
+  bool _submitting = false;
+  bool _loadingCaptcha = false;
+
+  CaptchaChallenge? _captcha;
+  Uint8List? _captchaBytes;
+  String? _errorBanner;
+  String? _serverProbeSuccess;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctrl = MoeflowScope.read(context);
+      _serverUrlCtrl.text = ctrl.serverConfig.origin;
+      _refreshCaptcha();
+    });
+    _serverUrlCtrl = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _serverUrlCtrl.dispose();
+    _emailCtrl.dispose();
+    _usernameCtrl.dispose();
+    _passwordCtrl.dispose();
+    _captchaCtrl.dispose();
+    _inviteCodeCtrl.dispose();
+    super.dispose();
+  }
+
+  Uint8List? _decodeDataUrl(String dataUrl) {
+    final commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    try {
+      return base64Decode(dataUrl.substring(commaIdx + 1));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _refreshCaptcha() async {
+    if (_loadingCaptcha) return;
+    setState(() => _loadingCaptcha = true);
+    try {
+      final ctrl = MoeflowScope.read(context);
+      final cap = await ctrl.api.createCaptcha();
+      if (!mounted) return;
+      setState(() {
+        _captcha = cap;
+        _captchaBytes = _decodeDataUrl(cap.imageDataUrl);
+        _captchaCtrl.clear();
+      });
+    } catch (_) {
+      // Server may not be reachable yet until user configures URL
+    } finally {
+      if (mounted) setState(() => _loadingCaptcha = false);
+    }
+  }
+
+  Future<void> _probeServer([String? presetUrl]) async {
+    final raw = (presetUrl ?? _serverUrlCtrl.text).trim();
+    if (raw.isEmpty) return;
+    if (presetUrl != null) {
+      _serverUrlCtrl.text = presetUrl;
+    }
+    setState(() {
+      _probingServer = true;
+      _errorBanner = null;
+      _serverProbeSuccess = null;
+    });
+    try {
+      final ctrl = MoeflowScope.read(context);
+      final info = await ctrl.connectToServer(raw);
+      if (!mounted) return;
+      setState(() {
+        _serverUrlCtrl.text = ctrl.serverConfig.origin;
+        _serverProbeSuccess =
+            '${info.name} (${info.flavor}${info.version.isNotEmpty ? ' · ${info.version}' : ''})';
+      });
+      await _refreshCaptcha();
+    } on MoeflowApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBanner = e.message);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBanner = e.toString());
+    } finally {
+      if (mounted) setState(() => _probingServer = false);
+    }
+  }
+
+  Future<void> _handleSubmit() async {
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+
+    setState(() {
+      _submitting = true;
+      _errorBanner = null;
+    });
+
+    try {
+      // Ensure server URL matches input field before auth
+      final typedServer = _serverUrlCtrl.text.trim();
+      if (typedServer.isNotEmpty && typedServer != ctrl.serverConfig.origin) {
+        await ctrl.connectToServer(typedServer);
+      }
+
+      if (_isRegisterTab) {
+        final invite = _inviteCodeCtrl.text.trim().toUpperCase();
+        if (invite.length != 8) {
+          throw MoeflowApiException(
+            message: isZh ? '请输入 8 位邀请码（必填）' : 'An 8-character invitation code is required.',
+          );
+        }
+        final tok = await ctrl.api.registerWithInvite(
+          email: _emailCtrl.text,
+          name: _usernameCtrl.text,
+          password: _passwordCtrl.text,
+          inviteCode: invite,
+        );
+        await ctrl.completeAuthentication(tok);
+      } else {
+        final tok = await ctrl.api.login(
+          email: _emailCtrl.text,
+          password: _passwordCtrl.text,
+          captchaInfo: _captcha?.info,
+          captchaCode: _captchaCtrl.text,
+        );
+        await ctrl.completeAuthentication(tok);
+      }
+    } on MoeflowApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBanner = e.message);
+      if (!_isRegisterTab) {
+        await _refreshCaptcha();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBanner = e.toString());
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = MoeflowScope.of(context);
+    final tokens = MoeflowThemeTokens.of(context);
+    final strings = ctrl.strings;
+    final isZh = ctrl.isZh;
+
+    return MoeflowHaloScaffold(
+      scrollable: true,
+      topRightAction: LoginQuickSettingsPill(
+        currentPalette: ctrl.palette,
+        currentThemeMode: ctrl.themeMode,
+        currentLocaleCode: ctrl.localeCode,
+        onPaletteChanged: ctrl.setPalette,
+        onThemeModeChanged: ctrl.setThemeMode,
+        onLocaleChanged: ctrl.setLocaleCode,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 72, 20, 36),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Brand Header
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      width: 52,
+                      height: 52,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: tokens.border, width: 1.2),
+                        boxShadow: [
+                          BoxShadow(
+                            color: tokens.primaryAccent.withValues(alpha: 0.22),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Image.asset(
+                        'assets/icon/moeflow_logo.png',
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            strings.siteName,
+                            style: TextStyle(
+                              color: tokens.textPrimary,
+                              fontSize: 26,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          Text(
+                            strings.siteSlogan,
+                            style: TextStyle(
+                              color: tokens.textSecondary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+
+                // Main Login / Register Card with Edition Top Ribbon
+                MoeflowPrismCard(
+                  showTopRibbon: true,
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Self-Hosted Server URL Section
+                      Text(
+                        strings.t('auth.serverUrl'),
+                        style: TextStyle(
+                          color: tokens.textSecondary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('server_url_input'),
+                              controller: _serverUrlCtrl,
+                              keyboardType: TextInputType.url,
+                              autocorrect: false,
+                              decoration: InputDecoration(
+                                hintText: strings.t('auth.serverHint'),
+                                prefixIcon: const Icon(Icons.dns_outlined, size: 19),
+                                isDense: true,
+                              ),
+                              onSubmitted: (_) => _probeServer(),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton.icon(
+                            onPressed: _probingServer ? null : () => _probeServer(),
+                            icon: _probingServer
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.radar_rounded, size: 17),
+                            label: Text(isZh ? '测速' : 'Check'),
+                          ),
+                        ],
+                      ),
+                      if (ctrl.recentServers.length > 1) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final srv in ctrl.recentServers)
+                              ActionChip(
+                                label: Text(
+                                  srv.replaceFirst(RegExp(r'^https?://'), ''),
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                onPressed: () => _probeServer(srv),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (_serverProbeSuccess != null) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: tokens.typesetDoneSurface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: tokens.typesetDoneBorder),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.verified_rounded, size: 17, color: tokens.successColor),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _serverProbeSuccess!,
+                                  style: TextStyle(
+                                    color: tokens.textPrimary,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+
+                      // Calm Floating Pill Tabs (Login vs Invite Register, matching iroha16-fix17)
+                      Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: tokens.elevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: tokens.border),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _CalmAuthSegmentTab(
+                                label: strings.t('auth.login'),
+                                selected: !_isRegisterTab,
+                                onTap: () => setState(() {
+                                  _isRegisterTab = false;
+                                  _errorBanner = null;
+                                }),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: _CalmAuthSegmentTab(
+                                label: strings.t('auth.register'),
+                                selected: _isRegisterTab,
+                                onTap: () => setState(() {
+                                  _isRegisterTab = true;
+                                  _errorBanner = null;
+                                }),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+
+                      if (_errorBanner != null) ...[
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: tokens.errorColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: tokens.errorColor.withValues(alpha: 0.4)),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.error_outline_rounded, size: 18, color: tokens.errorColor),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  _errorBanner!,
+                                  style: TextStyle(color: tokens.textPrimary, fontSize: 13),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+
+                      // Email
+                      TextField(
+                        key: const Key('auth_email_input'),
+                        controller: _emailCtrl,
+                        keyboardType: TextInputType.emailAddress,
+                        autocorrect: false,
+                        decoration: InputDecoration(
+                          labelText: strings.t('auth.email'),
+                          prefixIcon: const Icon(Icons.alternate_email_rounded),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Username + Invite Code (Register only)
+                      if (_isRegisterTab) ...[
+                        TextField(
+                          key: const Key('auth_username_input'),
+                          controller: _usernameCtrl,
+                          decoration: InputDecoration(
+                            labelText: strings.t('auth.username'),
+                            helperText: isZh
+                                ? '2–18 位中/日/韩/英/数字/下划线'
+                                : '2–18 CJK/alphanumeric/underscore characters',
+                            prefixIcon: const Icon(Icons.person_outline_rounded),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          key: const Key('auth_invite_input'),
+                          controller: _inviteCodeCtrl,
+                          textCapitalization: TextCapitalization.characters,
+                          decoration: InputDecoration(
+                            labelText: strings.t('auth.inviteCode'),
+                            prefixIcon: const Icon(Icons.confirmation_number_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // Password
+                      TextField(
+                        key: const Key('auth_password_input'),
+                        controller: _passwordCtrl,
+                        obscureText: _obscurePassword,
+                        decoration: InputDecoration(
+                          labelText: strings.t('auth.password'),
+                          prefixIcon: const Icon(Icons.lock_outline_rounded),
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                          ),
+                        ),
+                        onSubmitted: (_) => _handleSubmit(),
+                      ),
+
+                      // Captcha row (Login tab — always shown since LoginSchema requires captcha)
+                      if (!_isRegisterTab) ...[
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                key: const Key('auth_captcha_input'),
+                                controller: _captchaCtrl,
+                                decoration: InputDecoration(
+                                  labelText: strings.t('auth.captcha'),
+                                  prefixIcon: const Icon(Icons.shield_outlined),
+                                ),
+                                onSubmitted: (_) => _handleSubmit(),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            InkWell(
+                              onTap: _refreshCaptcha,
+                              borderRadius: BorderRadius.circular(10),
+                              child: Container(
+                                width: 116,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  color: tokens.elevated,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: tokens.border),
+                                ),
+                                alignment: Alignment.center,
+                                child: _loadingCaptcha
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                      )
+                                    : _captchaBytes != null
+                                        ? ClipRRect(
+                                            borderRadius: BorderRadius.circular(9),
+                                            child: Image.memory(
+                                              _captchaBytes!,
+                                              fit: BoxFit.cover,
+                                              width: 114,
+                                              height: 46,
+                                            ),
+                                          )
+                                        : Row(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(
+                                                Icons.refresh_rounded,
+                                                size: 16,
+                                                color: tokens.textSecondary,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                isZh ? '加载验证码' : 'Load',
+                                                style: TextStyle(
+                                                  color: tokens.textSecondary,
+                                                  fontSize: 11.5,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+
+                      const SizedBox(height: 20),
+                      MoeflowGradientButton(
+                        label: _isRegisterTab
+                            ? (isZh ? '注册并进入工作台' : 'Sign Up & Continue')
+                            : strings.t('auth.login'),
+                        icon: _isRegisterTab ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
+                        isLoading: _submitting,
+                        expanded: true,
+                        onPressed: _handleSubmit,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        strings.t('auth.forgotTip'),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: tokens.textMuted, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CalmAuthSegmentTab extends StatelessWidget {
+  const _CalmAuthSegmentTab({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = MoeflowThemeTokens.of(context);
+    return Material(
+      color: selected
+          ? (tokens.brightness == Brightness.dark ? tokens.componentSelected : Colors.white)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(9),
+      elevation: selected && tokens.brightness == Brightness.light ? 1 : 0,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          height: 40,
+          alignment: Alignment.center,
+          child: Text(
+            label,
+            style: TextStyle(
+              color: selected ? tokens.textPrimary : tokens.textSecondary,
+              fontSize: 13.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
