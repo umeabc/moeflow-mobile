@@ -15,6 +15,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// In-memory Dio adapter for deterministic offline widget & client testing.
 class _FakeMoeflowAdapter implements HttpClientAdapter {
+  int requestCount = 0;
+
   @override
   void close({bool force = false}) {}
 
@@ -24,6 +26,7 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    requestCount++;
     final path = options.path;
     Map<String, List<String>> headers = {
       Headers.contentTypeHeader: [Headers.jsonContentType],
@@ -231,13 +234,14 @@ void main() {
   });
 
   group('Widget Flow Tests', () {
-    testWidgets('renders ServerAndLoginScreen and switches between Login and Invite Sign Up',
+    testWidgets('shows ServerAndLoginScreen immediately with zero startup network requests',
         (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter();
       final dio = Dio()
         ..transformer = SyncTransformer()
-        ..httpClientAdapter = _FakeMoeflowAdapter();
+        ..httpClientAdapter = adapter;
       final api = MoeflowApiClient(
         serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
         dio: dio,
@@ -246,14 +250,23 @@ void main() {
       await tester.runAsync(() => controller.bootstrap());
 
       await tester.pumpWidget(MoeflowMobileApp(controller: controller));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
 
-      // Custom site name from /v1/site/custom-messages rendered
-      expect(find.text('彩翻测试站'), findsOneWidget);
+      // Zero network requests on unauthenticated startup; login screen is instant
+      expect(adapter.requestCount, 0);
+      expect(controller.isInitializing, isFalse);
+      expect(find.text('萌翻'), findsOneWidget);
       expect(find.byKey(const Key('server_url_input')), findsOneWidget);
       expect(find.byKey(const Key('auth_captcha_input')), findsOneWidget);
+
+      // Tapping captcha box fetches captcha on demand
+      final captchaBtn = find.byKey(const Key('captcha_refresh_btn'));
+      await tester.ensureVisible(captchaBtn);
+      await tester.pump();
+      await tester.tap(captchaBtn);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(adapter.requestCount, 1);
 
       // Switch to Invite Sign Up tab
       await tester.tap(find.text('邀请码注册'));

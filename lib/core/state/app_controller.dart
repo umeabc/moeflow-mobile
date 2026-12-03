@@ -54,7 +54,7 @@ class MoeflowAppController extends ChangeNotifier {
   String _localeCode = 'zh-CN';
   LlmPresetConfig? _savedLlmConfig;
 
-  bool _initializing = true;
+  bool _initializing = false;
   MoeflowUser? _currentUser;
   SiteFlavorInfo? _siteFlavor;
   Map<String, String> _customMessages = const {};
@@ -127,19 +127,23 @@ class MoeflowAppController extends ChangeNotifier {
     }
   }
 
-  /// Bootstraps initial session if a saved token exists.
+  /// Restores an existing saved session only; does NOT touch the network on fresh startup.
   Future<void> bootstrap() async {
+    if (_token == null || _token!.isEmpty) {
+      _initializing = false;
+      notifyListeners();
+      return;
+    }
+
     _initializing = true;
     notifyListeners();
     try {
-      await _refreshSitePublicMetadata();
-      if (_token != null && _token!.isNotEmpty) {
-        _currentUser = await _apiClient.getCurrentUser();
-        await Future.wait([
-          _loadMetadataCatalogs(),
-          refreshNotices(),
-        ]);
-      }
+      _currentUser = await _apiClient.getCurrentUser();
+      await Future.wait([
+        _refreshSitePublicMetadata(),
+        _loadMetadataCatalogs(),
+        refreshNotices(),
+      ]);
     } catch (_) {
       // Token invalid or server temporarily unreachable; fall back cleanly to login screen
       if (_currentUser == null) {
@@ -150,6 +154,20 @@ class MoeflowAppController extends ChangeNotifier {
       _initializing = false;
       notifyListeners();
     }
+  }
+
+  /// Applies a user-typed server URL immediately without running a probe request.
+  void setServerUrlDraft(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return;
+    final parsed = ServerUrlConfig.parse(trimmed);
+    if (parsed.origin == _serverConfig.origin && parsed.apiBaseUrl == _serverConfig.apiBaseUrl) {
+      return;
+    }
+    _serverConfig = parsed;
+    _apiClient.updateConnection(serverConfig: parsed);
+    _prefs.setString(_kServerOriginKey, parsed.origin);
+    _prefs.setString(_kServerApiBaseKey, parsed.apiBaseUrl);
   }
 
   Future<SiteFlavorInfo> connectToServer(String rawUrl) async {

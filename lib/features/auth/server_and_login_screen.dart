@@ -39,13 +39,12 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   @override
   void initState() {
     super.initState();
+    _serverUrlCtrl = TextEditingController();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final ctrl = MoeflowScope.read(context);
       _serverUrlCtrl.text = ctrl.serverConfig.origin;
-      _refreshCaptcha();
     });
-    _serverUrlCtrl = TextEditingController();
   }
 
   @override
@@ -69,11 +68,18 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     }
   }
 
-  Future<void> _refreshCaptcha() async {
+  Future<void> _refreshCaptcha({bool reportError = false}) async {
     if (_loadingCaptcha) return;
-    setState(() => _loadingCaptcha = true);
+    setState(() {
+      _loadingCaptcha = true;
+      if (reportError) _errorBanner = null;
+    });
     try {
       final ctrl = MoeflowScope.read(context);
+      final typedServer = _serverUrlCtrl.text.trim();
+      if (typedServer.isNotEmpty) {
+        ctrl.setServerUrlDraft(typedServer);
+      }
       final cap = await ctrl.api.createCaptcha();
       if (!mounted) return;
       setState(() {
@@ -81,8 +87,14 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
         _captchaBytes = _decodeDataUrl(cap.imageDataUrl);
         _captchaCtrl.clear();
       });
-    } catch (_) {
-      // Server may not be reachable yet until user configures URL
+    } on MoeflowApiException catch (e) {
+      if (reportError && mounted) {
+        setState(() => _errorBanner = e.message);
+      }
+    } catch (e) {
+      if (reportError && mounted) {
+        setState(() => _errorBanner = e.toString());
+      }
     } finally {
       if (mounted) setState(() => _loadingCaptcha = false);
     }
@@ -482,7 +494,8 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                             ),
                             const SizedBox(width: 10),
                             InkWell(
-                              onTap: _refreshCaptcha,
+                              key: const Key('captcha_refresh_btn'),
+                              onTap: () => _refreshCaptcha(reportError: true),
                               borderRadius: BorderRadius.circular(10),
                               child: Container(
                                 width: 116,

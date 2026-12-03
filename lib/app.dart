@@ -39,8 +39,26 @@ class MoeflowMobileApp extends StatelessWidget {
               brightness: Brightness.dark,
             ),
             home: controller.isInitializing
-                ? const Scaffold(
-                    body: Center(child: CircularProgressIndicator()),
+                ? Scaffold(
+                    body: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const CircularProgressIndicator(),
+                          const SizedBox(height: 16),
+                          Text(
+                            controller.isZh ? '正在恢复登录状态…' : 'Restoring session…',
+                          ),
+                          const SizedBox(height: 12),
+                          TextButton(
+                            onPressed: controller.logout,
+                            child: Text(
+                              controller.isZh ? '返回登录页' : 'Back to Login',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   )
                 : controller.isAuthenticated
                     ? const WorkspaceShell()
