@@ -11,11 +11,22 @@ import 'package:moeflow_mobile/core/network/moeflow_api_exception.dart';
 import 'package:moeflow_mobile/core/network/server_url_normalizer.dart';
 import 'package:moeflow_mobile/core/state/app_controller.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_palette.dart';
+import 'package:moeflow_mobile/core/theme/moeflow_theme.dart';
+import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+Future<void> _pumpAsyncCycles(WidgetTester tester, {int cycles = 4}) async {
+  for (var i = 0; i < cycles; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
 
 /// In-memory Dio adapter for deterministic offline widget & client testing.
 class _FakeMoeflowAdapter implements HttpClientAdapter {
   int requestCount = 0;
+  final List<Map<String, dynamic>> markerMoveEdits = [];
 
   @override
   void close({bool force = false}) {}
@@ -30,6 +41,49 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
     final path = options.path;
     Map<String, List<String>> headers = {
       Headers.contentTypeHeader: [Headers.jsonContentType],
+    };
+
+    final sampleProject = {
+      'id': 'p_1',
+      'name': 'Blue Archive 4-Koma #42',
+      'intro': 'Weekly translation',
+      'status': 0,
+      'archived': false,
+      'with_proofread': true,
+      'with_author': true,
+      'source_count': 12,
+      'translated_source_count': 10,
+      'checked_source_count': 8,
+      'typeset_file_count': 1,
+      'image_file_count': 2,
+      'role': {
+        'id': 'role_admin',
+        'name': '管理员',
+        'level': 400,
+        'system': true,
+        'system_code': 'admin',
+        'permissions': [
+          {'id': 1, 'name': '访问'},
+          {'id': 1080, 'name': '添加标号'},
+          {'id': 1090, 'name': '移动标号'},
+          {'id': 1110, 'name': '添加翻译'},
+        ],
+      },
+      'team': {'id': 't_1', 'name': 'Schale Scanlations'},
+      'project_set': {'id': 'ps_1', 'name': 'Vol. 1', 'default': false},
+    };
+
+    final sampleFile = {
+      'id': 'f_1',
+      'name': '001.png',
+      'save_name': '001.png',
+      'type': 2,
+      'url': '',
+      'cover_url': '',
+      'file_not_exist_reason': 0,
+      'source_count': 1,
+      'translated_source_count': 0,
+      'checked_source_count': 0,
     };
 
     dynamic payload;
@@ -93,24 +147,77 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
       headers['x-pagination-page'] = ['1'];
       headers['x-pagination-limit'] = ['50'];
       headers['x-pagination-page-count'] = ['1'];
+      payload = [sampleProject];
+    } else if (path.endsWith('/v1/user/teams')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
       payload = [
         {
-          'id': 'p_1',
-          'name': 'Blue Archive 4-Koma #42',
-          'intro': 'Weekly translation',
-          'status': 0,
-          'archived': false,
-          'with_proofread': true,
-          'with_author': true,
-          'source_count': 12,
-          'translated_source_count': 10,
-          'checked_source_count': 8,
-          'typeset_file_count': 1,
-          'image_file_count': 2,
-          'team': {'id': 't_1', 'name': 'Schale Scanlations'},
-          'project_set': {'id': 'ps_1', 'name': 'default', 'default': true},
+          'id': 't_1',
+          'name': 'Schale Scanlations',
+          'intro': 'Test team',
+          'user_count': 5,
         },
       ];
+    } else if (path.endsWith('/v1/teams/t_1/project-sets')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['80'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [
+        {'id': 'ps_1', 'name': 'Vol. 1', 'default': false},
+      ];
+    } else if (path.endsWith('/v1/teams/t_1/projects')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [sampleProject];
+    } else if (path.endsWith('/v1/projects/p_1')) {
+      payload = sampleProject;
+    } else if (path.endsWith('/v1/projects/p_1/targets')) {
+      payload = [
+        {
+          'id': 'tgt_1',
+          'language': {
+            'id': 'lang_zh',
+            'code': 'zh-CN',
+            'en_name': 'Simplified Chinese',
+            'lo_name': '简体中文',
+            'i18n_name': '简体中文',
+          },
+          'translated_source_count': 10,
+          'checked_source_count': 8,
+        },
+      ];
+    } else if (path.endsWith('/v1/projects/p_1/files')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['100'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [sampleFile];
+    } else if (path.endsWith('/v1/files/f_1')) {
+      payload = sampleFile;
+    } else if (path.endsWith('/v1/files/f_1/sources')) {
+      payload = [
+        {
+          'id': 's_1',
+          'x': 0.5,
+          'y': 0.5,
+          'rank': 1,
+          'position_type': 1,
+          'kind': 'text',
+          'content': '先生、おはよう！',
+          'translations': <dynamic>[],
+        },
+      ];
+    } else if (path.endsWith('/v1/sources/s_1') && options.method == 'PUT') {
+      if (options.data is Map) {
+        markerMoveEdits.add(Map<String, dynamic>.from(options.data as Map));
+      }
+      payload = {'id': 's_1'};
     } else {
       payload = <dynamic>[];
     }
@@ -286,7 +393,13 @@ void main() {
       expect(controller.palette, MoeflowPaletteId.zinrai);
     });
 
-    testWidgets('renders authenticated WorkspaceShell with 4-mode project card', (tester) async {
+    testWidgets('renders unified PC workspace showing projects and images inline, and portrait NavigationBar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       SharedPreferences.setMockInitialValues({
         'moeflow.server_origin': 'http://172.29.133.24',
         'moeflow.server_api_base': 'http://172.29.133.24/api',
@@ -305,23 +418,124 @@ void main() {
       await tester.runAsync(() => controller.bootstrap());
 
       await tester.pumpWidget(MoeflowMobileApp(controller: controller));
-      await tester.pump();
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-      await tester.pump();
+      await _pumpAsyncCycles(tester);
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.text('Blue Archive 4-Koma #42'), findsOneWidget);
-      expect(find.text('翻校嵌作'), findsOneWidget);
-      // Default test surface is 800x600 (>= 760dp) so desktop NavigationRail is shown
+      // Project card AND its inline image grid (`001.png`) are visible directly on PC!
+      expect(find.text('Blue Archive 4-Koma #42'), findsWidgets);
+      expect(find.text('001.png'), findsOneWidget);
+      expect(find.text('翻校嵌作'), findsWidgets);
       expect(find.byType(NavigationRail), findsOneWidget);
+
+      // Switching to Teams tab shows 3-column workspace (Sets | Projects | Images) inline
+      await tester.tap(find.text('团队'));
+      await _pumpAsyncCycles(tester);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Vol. 1'), findsWidgets);
+      expect(find.text('001.png'), findsWidgets);
 
       // Resize to phone viewport (390x844) and confirm mobile NavigationBar is shown
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pump();
       expect(find.byType(NavigationBar), findsOneWidget);
+    });
+
+    testWidgets('MangaEditorScreen hides OCR original text field and tracks marker drag 1:1',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final project = MoeflowProject.fromJson({
+        'id': 'p_1',
+        'name': 'Test Project',
+        'status': 0,
+        'with_proofread': true,
+        'role': {
+          'id': 'r_1',
+          'name': '管理员',
+          'level': 400,
+          'system': true,
+          'system_code': 'admin',
+          'permissions': [
+            {'id': 1080, 'name': '添加标号'},
+            {'id': 1090, 'name': '移动标号'},
+            {'id': 1110, 'name': '添加翻译'},
+          ],
+        },
+      });
+      final target = MoeflowTarget.fromJson({
+        'id': 'tgt_1',
+        'language': {
+          'id': 'lang_zh',
+          'code': 'zh-CN',
+          'en_name': 'Simplified Chinese',
+          'lo_name': '简体中文',
+          'i18n_name': '简体中文',
+        },
+      });
+      final file = MoeflowFile.fromJson({'id': 'f_1', 'name': '001.png', 'type': 2, 'url': ''});
+
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            locale: controller.flutterLocale,
+            supportedLocales: const [
+              Locale('zh', 'CN'),
+              Locale('en', 'US'),
+            ],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: MangaEditorScreen(
+              project: project,
+              target: target,
+              initialFile: file,
+              projectImages: [file],
+            ),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester);
+
+      // Original/OCR text input and preview must NOT be displayed in translate mode
+      expect(find.text('原文 / OCR 识别文本'), findsNothing);
+      expect(find.text('先生、おはよう！'), findsNothing);
+      expect(find.text('我的翻译（自动保存）'), findsOneWidget);
+
+      // Drag the marker badge by (+50, +40) pixels on screen and verify 1:1 persisted edit
+      final markerFinder = find.text('1').first;
+      expect(markerFinder, findsOneWidget);
+      await tester.drag(markerFinder, const Offset(50, 40));
+      await _pumpAsyncCycles(tester, cycles: 2);
+
+      expect(adapter.markerMoveEdits, isNotEmpty);
+      final lastEdit = adapter.markerMoveEdits.last;
+      expect((lastEdit['x'] as num).toDouble(), greaterThan(0.5));
+      expect((lastEdit['y'] as num).toDouble(), greaterThan(0.5));
     });
   });
 }

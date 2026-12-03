@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -42,8 +43,8 @@ class MangaEditorScreen extends StatefulWidget {
 }
 
 class _MangaEditorScreenState extends State<MangaEditorScreen> {
+  final GlobalKey _canvasStackKey = GlobalKey();
   final TransformationController _zoomCtrl = TransformationController();
-  final TextEditingController _sourceTextCtrl = TextEditingController();
   final TextEditingController _myTransCtrl = TextEditingController();
   final TextEditingController _proofreadCtrl = TextEditingController();
   final FocusNode _myTransFocus = FocusNode();
@@ -52,13 +53,16 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   late MoeflowFile _currentFile;
   List<SourceMarker> _sources = const [];
   String? _selectedSourceId;
+  String? _draggingSourceId;
+  String? _hoveredSourceId;
+  Offset _dragGrabOffsetViewport = Offset.zero;
 
   _CanvasTool _canvasTool = _CanvasTool.panSelect;
   _WorkbenchTab _activeTab = _WorkbenchTab.translate;
   bool _showOverlayPreview = false;
   bool _showDesktopFilmstrip = false;
   double _portraitCanvasFraction = 0.50;
-  double _desktopBottomEditorHeight = 276.0;
+  double _desktopBottomEditorHeight = 250.0;
 
   bool _loadingSources = true;
   bool _savingIndicator = false;
@@ -69,7 +73,6 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   ImageStreamListener? _imageStreamListener;
 
   Timer? _myTransDebounce;
-  Timer? _sourceContentDebounce;
 
   static const List<(String, String, int)> _quickPunctuations = [
     ('「」', '「」', 1),
@@ -101,10 +104,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   @override
   void dispose() {
     _myTransDebounce?.cancel();
-    _sourceContentDebounce?.cancel();
     _detachImageListener();
     _zoomCtrl.dispose();
-    _sourceTextCtrl.dispose();
     _myTransCtrl.dispose();
     _proofreadCtrl.dispose();
     _myTransFocus.dispose();
@@ -150,11 +151,12 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
 
   Future<void> _loadPage(MoeflowFile file) async {
     _myTransDebounce?.cancel();
-    _sourceContentDebounce?.cancel();
     setState(() {
       _currentFile = file;
       _loadingSources = true;
       _error = null;
+      _draggingSourceId = null;
+      _hoveredSourceId = null;
       _naturalImageSize = null;
       _zoomCtrl.value = Matrix4.identity();
     });
@@ -190,10 +192,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
 
   void _selectSource(SourceMarker? src) {
     _myTransDebounce?.cancel();
-    _sourceContentDebounce?.cancel();
     setState(() {
       _selectedSourceId = src?.id;
-      _sourceTextCtrl.text = src?.content ?? '';
       _myTransCtrl.text = src?.myTranslation?.content ?? '';
       final best = src?.bestTranslation;
       _proofreadCtrl.text = best != null
@@ -227,7 +227,16 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
       return;
     }
 
-    final localInImage = details.localPosition - renderedTopLeft;
+    final stackBox = _canvasStackKey.currentContext?.findRenderObject() as RenderBox?;
+    final Offset scenePoint;
+    if (stackBox != null) {
+      final viewportLocal = stackBox.globalToLocal(details.globalPosition);
+      scenePoint = _zoomCtrl.toScene(viewportLocal);
+    } else {
+      scenePoint = details.localPosition;
+    }
+
+    final localInImage = scenePoint - renderedTopLeft;
     if (localInImage.dx < 0 ||
         localInImage.dy < 0 ||
         localInImage.dx > renderedRectSize.width ||
@@ -320,29 +329,6 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
       setState(() => _savingIndicator = false);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     }
-  }
-
-  void _onSourceContentChanged(String value) {
-    final src = _selectedSource;
-    if (src == null || src.isAuthor) return;
-    _sourceContentDebounce?.cancel();
-    _sourceContentDebounce = Timer(const Duration(milliseconds: 600), () async {
-      final ctrl = MoeflowScope.read(context);
-      setState(() => _savingIndicator = true);
-      try {
-        await ctrl.api.editSource(sourceId: src.id, content: value);
-        if (!mounted) return;
-        setState(() {
-          _sources = [
-            for (final s in _sources)
-              if (s.id == src.id) s.copyWith(content: value) else s,
-          ];
-          _savingIndicator = false;
-        });
-      } catch (_) {
-        if (mounted) setState(() => _savingIndicator = false);
-      }
-    });
   }
 
   Future<void> _saveProofreadAndApprove(TranslationItem item, {required bool selectIt}) async {
@@ -868,6 +854,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                 isZh,
                 isAdmin,
                 darkStudioBackground: true,
+                isDesktopCanvas: true,
               ),
 
               // Top-Left Floating Toolbar (Back + Filmstrip + Page Selector + AI + Overlay)
@@ -1242,31 +1229,17 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      preview.isNotEmpty
-                          ? preview
-                          : (isZh ? '（待翻译）' : '(Untranslated)'),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: preview.isNotEmpty ? tokens.textPrimary : tokens.textMuted,
-                        fontSize: 13,
-                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                      ),
-                    ),
-                    if (s.content.trim().isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        s.content,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: tokens.textMuted, fontSize: 11),
-                      ),
-                    ],
-                  ],
+                child: Text(
+                  preview.isNotEmpty
+                      ? preview
+                      : (isZh ? '（待翻译）' : '(Untranslated)'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: preview.isNotEmpty ? tokens.textPrimary : tokens.textMuted,
+                    fontSize: 13,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                  ),
                 ),
               ),
               if (s.isChecked)
@@ -1287,6 +1260,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     bool isZh,
     bool isAdmin, {
     bool darkStudioBackground = false,
+    bool isDesktopCanvas = false,
   }) {
     final imageUrl = ctrl.api.resolveUrl(_currentFile.url);
     final canAddLabel =
@@ -1297,6 +1271,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     return Container(
       color: darkStudioBackground ? const Color(0xFF202124) : tokens.canvas,
       child: Stack(
+        key: _canvasStackKey,
         fit: StackFit.expand,
         children: [
           LayoutBuilder(
@@ -1309,58 +1284,83 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                 (box.maxHeight - destSize.height) / 2.0,
               );
 
-              return InteractiveViewer(
-                transformationController: _zoomCtrl,
-                minScale: 0.8,
-                maxScale: 6.0,
-                panEnabled: _canvasTool == _CanvasTool.panSelect,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTapUp: _canvasTool != _CanvasTool.panSelect
-                      ? (details) => _handleCanvasTapUp(details, destSize, topLeft)
-                      : null,
-                  onSecondaryTapUp: canAddLabel
-                      ? (details) =>
-                          _handleCanvasTapUp(details, destSize, topLeft, forcePositionType: 2)
-                      : null,
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        left: topLeft.dx,
-                        top: topLeft.dy,
-                        width: destSize.width,
-                        height: destSize.height,
-                        child: imageUrl.isEmpty
-                            ? ColoredBox(color: tokens.elevated)
-                            : CachedNetworkImage(
-                                imageUrl: imageUrl,
-                                fit: BoxFit.fill,
-                                placeholder: (_, _) => const Center(
-                                  child: CircularProgressIndicator(),
-                                ),
-                                errorWidget: (_, _, _) => Center(
-                                  child: Icon(
-                                    Icons.broken_image_outlined,
-                                    size: 40,
-                                    color: tokens.textMuted,
-                                  ),
-                                ),
-                              ),
-                      ),
-
-                      // Overlay all Source Markers
-                      for (int i = 0; i < _sources.length; i++)
-                        _buildMarkerOverlayItem(
-                          marker: _sources[i],
-                          displayNumber: _sources[i].isAuthor ? null : (i + 1),
-                          destSize: destSize,
-                          topLeft: topLeft,
-                          tokens: tokens,
-                          canMoveLabel: canMoveLabel,
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  InteractiveViewer(
+                    transformationController: _zoomCtrl,
+                    minScale: 0.8,
+                    maxScale: 6.0,
+                    panEnabled:
+                        _canvasTool == _CanvasTool.panSelect && _draggingSourceId == null,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTapUp: _canvasTool != _CanvasTool.panSelect
+                          ? (details) => _handleCanvasTapUp(details, destSize, topLeft)
+                          : null,
+                      onSecondaryTapUp: canAddLabel
+                          ? (details) =>
+                              _handleCanvasTapUp(details, destSize, topLeft, forcePositionType: 2)
+                          : null,
+                      child: SizedBox(
+                        width: box.maxWidth,
+                        height: box.maxHeight,
+                        child: Stack(
+                          children: [
+                            Positioned(
+                              left: topLeft.dx,
+                              top: topLeft.dy,
+                              width: destSize.width,
+                              height: destSize.height,
+                              child: imageUrl.isEmpty
+                                  ? ColoredBox(color: tokens.elevated)
+                                  : CachedNetworkImage(
+                                      imageUrl: imageUrl,
+                                      fit: BoxFit.fill,
+                                      placeholder: (_, _) => const Center(
+                                        child: CircularProgressIndicator(),
+                                      ),
+                                      errorWidget: (_, _, _) => Center(
+                                        child: Icon(
+                                          Icons.broken_image_outlined,
+                                          size: 40,
+                                          color: tokens.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                            ),
+                          ],
                         ),
-                    ],
+                      ),
+                    ),
                   ),
-                ),
+
+                  // Crisp viewport-space marker overlay: constant comfortable screen size,
+                  // zero gesture competition with InteractiveViewer, and exact 1:1 cursor tracking.
+                  ClipRect(
+                    child: AnimatedBuilder(
+                      animation: _zoomCtrl,
+                      builder: (context, _) {
+                        var textNumber = 0;
+                        return Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            for (int i = 0; i < _sources.length; i++)
+                              _buildMarkerOverlayItem(
+                                marker: _sources[i],
+                                displayNumber: _sources[i].isAuthor ? null : (++textNumber),
+                                destSize: destSize,
+                                topLeft: topLeft,
+                                tokens: tokens,
+                                canMoveLabel: canMoveLabel,
+                                isDesktopCanvas: isDesktopCanvas,
+                              ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -1451,6 +1451,28 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     );
   }
 
+  void _updateMarkerFromGlobalPointer(
+    String markerId,
+    Offset globalPosition,
+    Size destSize,
+    Offset topLeft,
+  ) {
+    final stackBox = _canvasStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (stackBox == null || destSize.width <= 0 || destSize.height <= 0) return;
+
+    final viewportPoint = stackBox.globalToLocal(globalPosition) + _dragGrabOffsetViewport;
+    final scenePoint = _zoomCtrl.toScene(viewportPoint);
+    final nextX = ((scenePoint.dx - topLeft.dx) / destSize.width).clamp(0.0, 1.0);
+    final nextY = ((scenePoint.dy - topLeft.dy) / destSize.height).clamp(0.0, 1.0);
+
+    setState(() {
+      _sources = [
+        for (final s in _sources)
+          if (s.id == markerId) s.copyWith(x: nextX, y: nextY) else s,
+      ];
+    });
+  }
+
   Widget _buildMarkerOverlayItem({
     required SourceMarker marker,
     required int? displayNumber,
@@ -1458,10 +1480,18 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     required Offset topLeft,
     required MoeflowThemeTokens tokens,
     required bool canMoveLabel,
+    required bool isDesktopCanvas,
   }) {
     final isSelected = marker.id == _selectedSourceId;
-    final px = topLeft.dx + marker.x * destSize.width;
-    final py = topLeft.dy + marker.y * destSize.height;
+    final isDragging = marker.id == _draggingSourceId;
+    final isHovered = marker.id == _hoveredSourceId;
+    final draggable = !marker.isAuthor && canMoveLabel;
+
+    final sceneAnchor = Offset(
+      topLeft.dx + marker.x * destSize.width,
+      topLeft.dy + marker.y * destSize.height,
+    );
+    final viewportAnchor = MatrixUtils.transformPoint(_zoomCtrl.value, sceneAnchor);
 
     final badgeColor = marker.isAuthor
         ? tokens.authorMarkerColor
@@ -1469,110 +1499,205 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
             ? tokens.outsideMarkerColor
             : tokens.insideMarkerColor;
 
-    final badgeSize = isSelected ? 30.0 : 25.0;
+    // Comfortable, crisp screen-space badge dimensions (larger on PC for effortless mouse grabbing)
+    final double badgeSize = isDesktopCanvas
+        ? (isSelected || isDragging ? 38.0 : (isHovered ? 35.0 : 32.0))
+        : (isSelected || isDragging ? 32.0 : 27.0);
+    final double hitSize = isDesktopCanvas ? 46.0 : 38.0;
+    final double hitOffset = (hitSize - badgeSize) / 2.0;
+
     // Author marker expands from top-left so (0.01, 0.01) is never clipped
-    final left = marker.isAuthor ? px : px - badgeSize / 2;
-    final top = marker.isAuthor ? py : py - badgeSize / 2;
+    final left = marker.isAuthor
+        ? viewportAnchor.dx - hitOffset
+        : viewportAnchor.dx - hitSize / 2.0;
+    final top = marker.isAuthor
+        ? viewportAnchor.dy - hitOffset
+        : viewportAnchor.dy - hitSize / 2.0;
 
     final previewText = marker.isAuthor
         ? marker.content
         : (marker.bestTranslation?.displayText ?? '');
+    final showPreview = previewText.trim().isNotEmpty &&
+        (_showOverlayPreview || isSelected || (isDesktopCanvas && isHovered));
 
     return Positioned(
       left: left,
       top: top,
-      child: GestureDetector(
-        onTap: () => _selectSource(marker),
-        onPanUpdate: (!marker.isAuthor && canMoveLabel && isSelected)
-            ? (details) {
-                final nextX =
-                    (marker.x + details.delta.dx / destSize.width).clamp(0.0, 1.0);
-                final nextY =
-                    (marker.y + details.delta.dy / destSize.height).clamp(0.0, 1.0);
-                setState(() {
-                  _sources = [
-                    for (final s in _sources)
-                      if (s.id == marker.id) s.copyWith(x: nextX, y: nextY) else s,
-                  ];
-                });
-              }
-            : null,
-        onPanEnd: (!marker.isAuthor && canMoveLabel && isSelected)
-            ? (_) {
-                final latest = _sources.where((s) => s.id == marker.id).firstOrNull;
-                if (latest != null) _persistMarkerMove(latest);
-              }
-            : null,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: badgeSize,
-              height: badgeSize,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: badgeColor.withValues(alpha: isSelected ? 1.0 : 0.85),
-                borderRadius: BorderRadius.circular(
-                  marker.isOutside ? 7 : badgeSize / 2,
-                ),
-                border: Border.all(
-                  color: Colors.white,
-                  width: isSelected ? 2.4 : 1.4,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    blurRadius: isSelected ? 8 : 4,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Text(
-                marker.isAuthor ? '作' : '${displayNumber ?? ''}',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: isSelected ? 12.5 : 11,
-                  fontWeight: FontWeight.w800,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          MouseRegion(
+            cursor: draggable
+                ? (isDragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab)
+                : SystemMouseCursors.click,
+            onEnter: isDesktopCanvas ? (_) => setState(() => _hoveredSourceId = marker.id) : null,
+            onExit: isDesktopCanvas
+                ? (_) {
+                    if (_hoveredSourceId == marker.id) {
+                      setState(() => _hoveredSourceId = null);
+                    }
+                  }
+                : null,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onTap: () => _selectSource(marker),
+              onPanStart: draggable
+                  ? (details) {
+                      final stackBox =
+                          _canvasStackKey.currentContext?.findRenderObject() as RenderBox?;
+                      final grabOffset = stackBox != null
+                          ? viewportAnchor - stackBox.globalToLocal(details.globalPosition)
+                          : Offset.zero;
+                      if (!isSelected) _selectSource(marker);
+                      setState(() {
+                        _draggingSourceId = marker.id;
+                        _dragGrabOffsetViewport = grabOffset;
+                      });
+                    }
+                  : null,
+              onPanUpdate: draggable
+                  ? (details) => _updateMarkerFromGlobalPointer(
+                        marker.id,
+                        details.globalPosition,
+                        destSize,
+                        topLeft,
+                      )
+                  : null,
+              onPanEnd: draggable
+                  ? (_) {
+                      setState(() {
+                        _draggingSourceId = null;
+                        _dragGrabOffsetViewport = Offset.zero;
+                      });
+                      final latest = _sources.where((s) => s.id == marker.id).firstOrNull;
+                      if (latest != null) _persistMarkerMove(latest);
+                    }
+                  : null,
+              onPanCancel: draggable
+                  ? () {
+                      if (_draggingSourceId == marker.id) {
+                        setState(() {
+                          _draggingSourceId = null;
+                          _dragGrabOffsetViewport = Offset.zero;
+                        });
+                      }
+                    }
+                  : null,
+              child: SizedBox(
+                width: hitSize,
+                height: hitSize,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  alignment: Alignment.center,
+                  children: [
+                    // Subtle halo ring for active/dragged marker (like MoeFlow Label__FocusRing)
+                    if (isSelected || isDragging)
+                      Container(
+                        width: badgeSize + 8,
+                        height: badgeSize + 8,
+                        decoration: BoxDecoration(
+                          shape: marker.isOutside ? BoxShape.rectangle : BoxShape.circle,
+                          borderRadius:
+                              marker.isOutside ? BorderRadius.circular(11) : null,
+                          border: Border.all(
+                            color: badgeColor.withValues(alpha: 0.72),
+                            width: 2.0,
+                          ),
+                        ),
+                      ),
+                    Container(
+                      width: badgeSize,
+                      height: badgeSize,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: badgeColor.withValues(
+                          alpha: (isSelected || isDragging || isHovered) ? 1.0 : 0.90,
+                        ),
+                        borderRadius: BorderRadius.circular(
+                          marker.isOutside ? 8 : badgeSize / 2,
+                        ),
+                        border: Border.all(
+                          color: Colors.white,
+                          width: (isSelected || isDragging) ? 2.6 : 1.8,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: isDragging ? 0.48 : (isSelected ? 0.40 : 0.30),
+                            ),
+                            blurRadius: isDragging ? 12 : (isSelected ? 8 : 5),
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        marker.isAuthor ? '作' : '${displayNumber ?? ''}',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: isDesktopCanvas
+                              ? (isSelected || isDragging ? 15.0 : 13.5)
+                              : (isSelected || isDragging ? 13.0 : 11.5),
+                          fontWeight: FontWeight.w800,
+                          height: 1.0,
+                        ),
+                      ),
+                    ),
+                    if (marker.isChecked && !marker.isAuthor)
+                      Positioned(
+                        right: hitOffset - 3,
+                        top: hitOffset - 3,
+                        child: Container(
+                          width: isDesktopCanvas ? 15 : 13,
+                          height: isDesktopCanvas ? 15 : 13,
+                          decoration: BoxDecoration(
+                            color: tokens.successColor,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 1.4),
+                          ),
+                          child: Icon(
+                            Icons.check,
+                            size: isDesktopCanvas ? 10 : 8,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            if (marker.isChecked && !marker.isAuthor)
-              Transform.translate(
-                offset: const Offset(-6, -4),
+          ),
+          if (showPreview)
+            IgnorePointer(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: isDesktopCanvas ? 210 : 165),
                 child: Container(
-                  width: 12,
-                  height: 12,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                   decoration: BoxDecoration(
-                    color: tokens.successColor,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 1.2),
-                  ),
-                  child: const Icon(Icons.check, size: 8, color: Colors.white),
-                ),
-              ),
-            if ((_showOverlayPreview || (isSelected && previewText.isNotEmpty)) &&
-                previewText.trim().isNotEmpty) ...[
-              const SizedBox(width: 4),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 165),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.78),
-                    borderRadius: BorderRadius.circular(7),
+                    color: Colors.black.withValues(alpha: 0.80),
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.25),
+                        blurRadius: 6,
+                      ),
+                    ],
                   ),
                   child: Text(
                     previewText,
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 11, height: 1.25),
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: isDesktopCanvas ? 12 : 11,
+                      height: 1.3,
+                    ),
                   ),
                 ),
               ),
-            ],
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -1799,20 +1924,6 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
               alignLabelWithHint: true,
             ),
           ),
-          const SizedBox(height: 10),
-
-          // OCR / Original Source Text
-          TextField(
-            controller: _sourceTextCtrl,
-            enabled: canEditSrc,
-            minLines: 1,
-            maxLines: 3,
-            onChanged: _onSourceContentChanged,
-            decoration: InputDecoration(
-              labelText: isZh ? '原文 / OCR 识别文本' : 'Original / OCR Text',
-              isDense: true,
-            ),
-          ),
 
           // Teammates' Translations
           if (src.translations.isNotEmpty) ...[
@@ -1988,8 +2099,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
         final textIdx = s.isAuthor ? -1 : _textSources.indexWhere((t) => t.id == s.id);
         final summary = s.isAuthor
             ? s.content
-            : (s.bestTranslation?.displayText ??
-                (s.content.isNotEmpty ? s.content : (isZh ? '（未翻译）' : '(Untranslated)')));
+            : ((s.bestTranslation?.displayText.isNotEmpty ?? false)
+                ? s.bestTranslation!.displayText
+                : (isZh ? '（未翻译）' : '(Untranslated)'));
 
         return MoeflowPrismCard(
           isSelected: isSelected,

@@ -822,23 +822,29 @@ class FileCardWidget extends StatelessWidget {
                   ),
                   const SizedBox(height: 5),
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _CountBadge(
-                        label: isZh ? '译' : 'TL',
-                        done: file.effectiveTranslatedCount,
-                        total: file.sourceCount,
-                        accent: tokens.primaryAccent,
-                      ),
-                      if (project.withProofread) ...[
-                        const SizedBox(width: 6),
-                        _CountBadge(
-                          label: isZh ? '校' : 'PR',
-                          done: file.effectiveCheckedCount,
-                          total: file.sourceCount,
-                          accent: tokens.focusRing,
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            _CountBadge(
+                              label: isZh ? '译' : 'TL',
+                              done: file.effectiveTranslatedCount,
+                              total: file.sourceCount,
+                              accent: tokens.primaryAccent,
+                            ),
+                            if (project.withProofread)
+                              _CountBadge(
+                                label: isZh ? '校' : 'PR',
+                                done: file.effectiveCheckedCount,
+                                total: file.sourceCount,
+                                accent: tokens.focusRing,
+                              ),
+                          ],
                         ),
-                      ],
-                      const Spacer(),
+                      ),
                       if (canEditAnyRole)
                         InkWell(
                           onTap: () => _showRoleAndUndoSheet(context),

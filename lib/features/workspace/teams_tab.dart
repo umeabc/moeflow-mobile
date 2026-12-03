@@ -24,6 +24,7 @@ class _TeamsTabState extends State<TeamsTab> {
   List<MoeflowProjectSet> _projectSets = const [];
   String? _selectedSetId; // null = all sets
   List<MoeflowProject> _projects = const [];
+  String? _selectedProjectId;
   bool _includeFinished = false;
 
   @override
@@ -77,9 +78,16 @@ class _TeamsTabState extends State<TeamsTab> {
       );
       final results = await Future.wait([setsFut, projsFut]);
       if (!mounted) return;
+      final sets = (results[0] as PaginatedList<MoeflowProjectSet>).items;
+      final projects = (results[1] as PaginatedList<MoeflowProject>).items;
+      final nextProjId = (_selectedProjectId != null &&
+              projects.any((p) => p.id == _selectedProjectId))
+          ? _selectedProjectId
+          : projects.firstOrNull?.id;
       setState(() {
-        _projectSets = (results[0] as PaginatedList<MoeflowProjectSet>).items;
-        _projects = (results[1] as PaginatedList<MoeflowProject>).items;
+        _projectSets = sets;
+        _projects = projects;
+        _selectedProjectId = nextProjId;
       });
     } catch (e) {
       if (!mounted) return;
@@ -89,10 +97,12 @@ class _TeamsTabState extends State<TeamsTab> {
     }
   }
 
-  Future<void> _reloadProjectsOnly() async {
+  Future<void> _reloadProjectsOnly({bool showSpinner = true, String? preferProjectId}) async {
     final team = _selectedTeam;
     if (team == null) return;
-    setState(() => _loadingDetails = true);
+    if (showSpinner || _projects.isEmpty) {
+      setState(() => _loadingDetails = true);
+    }
     try {
       final ctrl = MoeflowScope.read(context);
       final projs = await ctrl.api.getTeamProjects(
@@ -102,7 +112,15 @@ class _TeamsTabState extends State<TeamsTab> {
         limit: 50,
       );
       if (!mounted) return;
-      setState(() => _projects = projs.items);
+      final items = projs.items;
+      final preferred = preferProjectId ?? _selectedProjectId;
+      final nextProjId = (preferred != null && items.any((p) => p.id == preferred))
+          ? preferred
+          : items.firstOrNull?.id;
+      setState(() {
+        _projects = items;
+        _selectedProjectId = nextProjId;
+      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
@@ -336,7 +354,10 @@ class _TeamsTabState extends State<TeamsTab> {
     );
   }
 
-  Future<void> _showCreateProjectSheet(MoeflowTeam team) async {
+  Future<void> _showCreateProjectSheet(
+    MoeflowTeam team, {
+    bool openInNewScreen = true,
+  }) async {
     final ctrl = MoeflowScope.read(context);
     var langs = ctrl.languages;
     if (langs.isEmpty) {
@@ -362,17 +383,19 @@ class _TeamsTabState extends State<TeamsTab> {
     );
 
     if (created != null && mounted) {
-      await _reloadProjectsOnly();
+      await _reloadProjectsOnly(preferProjectId: created.id);
       if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => ProjectDetailScreen(
-            projectId: created.id,
-            initialProject: created,
+      if (openInNewScreen) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ProjectDetailScreen(
+              projectId: created.id,
+              initialProject: created,
+            ),
           ),
-        ),
-      );
-      _reloadProjectsOnly();
+        );
+        _reloadProjectsOnly();
+      }
     }
   }
 
@@ -388,22 +411,24 @@ class _TeamsTabState extends State<TeamsTab> {
     final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(isZh ? '团队与项目集' : 'Teams & Project Sets'),
-        actions: [
-          if (team != null)
-            IconButton(
-              onPressed: () => _showTeamMembersSheet(team),
-              tooltip: isZh ? '团队成员' : 'Team members',
-              icon: const Icon(Icons.group_outlined),
+      appBar: isWideLandscape
+          ? null
+          : AppBar(
+              title: Text(isZh ? '团队与项目集' : 'Teams & Project Sets'),
+              actions: [
+                if (team != null)
+                  IconButton(
+                    onPressed: () => _showTeamMembersSheet(team),
+                    tooltip: isZh ? '团队成员' : 'Team members',
+                    icon: const Icon(Icons.group_outlined),
+                  ),
+                IconButton(
+                  onPressed: _showCreateTeamDialog,
+                  tooltip: isZh ? '创建团队' : 'Create team',
+                  icon: const Icon(Icons.group_add_outlined),
+                ),
+              ],
             ),
-          IconButton(
-            onPressed: _showCreateTeamDialog,
-            tooltip: isZh ? '创建团队' : 'Create team',
-            icon: const Icon(Icons.group_add_outlined),
-          ),
-        ],
-      ),
       floatingActionButton: !isWideLandscape &&
               team != null &&
               team.can(MoeflowPermissions.createProject, isSiteAdmin: isAdmin)
@@ -578,7 +603,8 @@ class _TeamsTabState extends State<TeamsTab> {
     );
   }
 
-  /// Desktop / Landscape Master-Detail layout mirroring original MoeFlow web workspace.
+  /// Desktop / Landscape Unified 3-Column Workspace (Teams/Sets | Projects | Images)
+  /// mirroring original MoeFlow web `Team.tsx` -> `ProjectSet.tsx` -> `ProjectFiles.tsx`.
   Widget _buildDesktopMasterDetailBody(
     MoeflowAppController ctrl,
     MoeflowThemeTokens tokens,
@@ -589,208 +615,281 @@ class _TeamsTabState extends State<TeamsTab> {
     final activeSet = _selectedSetId == null
         ? null
         : _projectSets.where((s) => s.id == _selectedSetId).firstOrNull;
+    final selectedProject =
+        _projects.where((p) => p.id == _selectedProjectId).firstOrNull ??
+            _projects.firstOrNull;
 
-    return Row(
-      children: [
-        // Left Sidebar: Team Picker + Vertical Project Sets Navigation
-        Container(
-          width: 268,
-          color: tokens.surface,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                child: DropdownButtonFormField<String>(
-                  initialValue: team?.id,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: isZh ? '当前团队' : 'Active Team',
-                    isDense: true,
-                  ),
-                  items: [
-                    for (final t in _teams)
-                      DropdownMenuItem<String>(
-                        value: t.id,
-                        child: Text('${t.name} (${t.userCount})'),
-                      ),
-                  ],
-                  onChanged: (nextId) {
-                    final found = _teams.where((t) => t.id == nextId).firstOrNull;
-                    if (found != null) {
-                      setState(() => _selectedTeam = found);
-                      _loadTeamSetsAndProjects(found);
-                    }
-                  },
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      isZh ? '项目集' : 'Project Sets',
-                      style: TextStyle(
-                        color: tokens.textMuted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    if (team != null &&
-                        team.can(MoeflowPermissions.createProjectSet, isSiteAdmin: isAdmin))
-                      TextButton.icon(
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: () => _showCreateProjectSetDialog(team),
-                        icon: const Icon(Icons.create_new_folder_outlined, size: 15),
-                        label: Text(isZh ? '新建' : 'New', style: const TextStyle(fontSize: 12)),
-                      ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 16),
-                  children: [
-                    _DesktopSetNavTile(
-                      icon: Icons.layers_outlined,
-                      label: isZh ? '全部项目集' : 'All Project Sets',
-                      selected: _selectedSetId == null,
-                      onTap: () {
-                        setState(() => _selectedSetId = null);
-                        _reloadProjectsOnly();
-                      },
-                    ),
-                    for (final pset in _projectSets)
-                      _DesktopSetNavTile(
-                        icon: pset.isDefault
-                            ? Icons.inbox_outlined
-                            : Icons.folder_outlined,
-                        label: pset.displayName(isZh),
-                        selected: _selectedSetId == pset.id,
-                        onTap: () {
-                          setState(() => _selectedSetId = pset.id);
-                          _reloadProjectsOnly();
-                        },
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        VerticalDivider(width: 1, color: tokens.border),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isRoomy = constraints.maxWidth >= 980;
+        final setsWidth = isRoomy ? 208.0 : 168.0;
+        final projectsWidth = isRoomy ? 280.0 : 220.0;
 
-        // Right Workspace Pane: Toolbar + Multi-Column Project Grid
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                padding: const EdgeInsets.fromLTRB(22, 12, 22, 12),
-                decoration: BoxDecoration(
-                  color: tokens.surface,
-                  border: Border(bottom: BorderSide(color: tokens.border)),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${team?.name ?? ''} › ${activeSet?.displayName(isZh) ?? (isZh ? '全部项目集' : 'All Sets')}',
+        return Row(
+          children: [
+            // Column 1: Active Team + Vertical Project Sets Navigation
+            Container(
+              width: setsWidth,
+              color: tokens.surface,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 6, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            isZh ? '团队工作区' : 'Workspace',
                             style: TextStyle(
                               color: tokens.textPrimary,
-                              fontSize: 16,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          Text(
-                            isZh ? '共 ${_projects.length} 个项目' : '${_projects.length} projects',
-                            style: TextStyle(color: tokens.textMuted, fontSize: 12),
+                        ),
+                        if (team != null)
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => _showTeamMembersSheet(team),
+                            tooltip: isZh ? '团队成员' : 'Team members',
+                            icon: const Icon(Icons.group_outlined, size: 18),
                           ),
-                        ],
-                      ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _showCreateTeamDialog,
+                          tooltip: isZh ? '创建团队' : 'Create team',
+                          icon: const Icon(Icons.group_add_outlined, size: 18),
+                        ),
+                      ],
                     ),
-                    FilterChip(
-                      label: Text(isZh ? '含归档 / 完结' : 'Include Archived'),
-                      selected: _includeFinished,
-                      onSelected: (val) {
-                        setState(() => _includeFinished = val);
-                        _reloadProjectsOnly();
-                      },
-                    ),
-                    const SizedBox(width: 12),
-                    if (team != null &&
-                        team.can(MoeflowPermissions.createProject, isSiteAdmin: isAdmin))
-                      MoeflowGradientButton(
-                        label: isZh ? '新建项目' : 'New Project',
-                        icon: Icons.add_rounded,
-                        compact: true,
-                        onPressed: () => _showCreateProjectSheet(team),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                    child: DropdownButtonFormField<String>(
+                      initialValue: team?.id,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: isZh ? '当前团队' : 'Team',
+                        isDense: true,
                       ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: _loadingDetails
-                    ? const Center(child: CircularProgressIndicator())
-                    : _projects.isEmpty
-                        ? MoeflowEmptyOrErrorView(
-                            icon: Icons.folder_open_rounded,
-                            title: isZh ? '该项目集下暂无项目' : 'No projects in this set',
-                            actionLabel: team != null &&
-                                    team.can(
-                                      MoeflowPermissions.createProject,
-                                      isSiteAdmin: isAdmin,
-                                    )
-                                ? (isZh ? '新建四模式项目' : 'Create Project')
-                                : null,
-                            onAction: team != null
-                                ? () => _showCreateProjectSheet(team)
-                                : null,
-                          )
-                        : RefreshIndicator(
-                            onRefresh: _reloadProjectsOnly,
-                            child: GridView.builder(
-                              padding: const EdgeInsets.all(22),
-                              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                                maxCrossAxisExtent: 420,
-                                mainAxisExtent: 192,
-                                crossAxisSpacing: 14,
-                                mainAxisSpacing: 14,
-                              ),
-                              itemCount: _projects.length,
-                              itemBuilder: (context, idx) {
-                                final proj = _projects[idx];
-                                return ProjectSummaryCard(
-                                  project: proj,
-                                  localeCode: ctrl.localeCode,
-                                  onTap: () async {
-                                    await Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => ProjectDetailScreen(
-                                          projectId: proj.id,
-                                          initialProject: proj,
-                                        ),
-                                      ),
-                                    );
-                                    _reloadProjectsOnly();
-                                  },
-                                );
-                              },
+                      items: [
+                        for (final t in _teams)
+                          DropdownMenuItem<String>(
+                            value: t.id,
+                            child: Text(
+                              '${t.name} (${t.userCount})',
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
+                      ],
+                      onChanged: (nextId) {
+                        final found = _teams.where((t) => t.id == nextId).firstOrNull;
+                        if (found != null) {
+                          setState(() {
+                            _selectedTeam = found;
+                            _selectedProjectId = null;
+                          });
+                          _loadTeamSetsAndProjects(found);
+                        }
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          isZh ? '项目集' : 'Sets',
+                          style: TextStyle(
+                            color: tokens.textMuted,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (team != null &&
+                            team.can(MoeflowPermissions.createProjectSet, isSiteAdmin: isAdmin))
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _showCreateProjectSetDialog(team),
+                            icon: const Icon(Icons.create_new_folder_outlined, size: 14),
+                            label: Text(
+                              isZh ? '新建' : 'New',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 16),
+                      children: [
+                        _DesktopSetNavTile(
+                          icon: Icons.layers_outlined,
+                          label: isZh ? '全部项目集' : 'All Sets',
+                          selected: _selectedSetId == null,
+                          onTap: () {
+                            setState(() {
+                              _selectedSetId = null;
+                              _selectedProjectId = null;
+                            });
+                            _reloadProjectsOnly();
+                          },
+                        ),
+                        for (final pset in _projectSets)
+                          _DesktopSetNavTile(
+                            icon: pset.isDefault
+                                ? Icons.inbox_outlined
+                                : Icons.folder_outlined,
+                            label: pset.displayName(isZh),
+                            selected: _selectedSetId == pset.id,
+                            onTap: () {
+                              setState(() {
+                                _selectedSetId = pset.id;
+                                _selectedProjectId = null;
+                              });
+                              _reloadProjectsOnly();
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
-      ],
+            ),
+            VerticalDivider(width: 1, color: tokens.border),
+
+            // Column 2: Selectable Projects List for the Active Team / Project Set
+            Container(
+              width: projectsWidth,
+              color: tokens.surface,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 8),
+                    decoration: BoxDecoration(
+                      border: Border(bottom: BorderSide(color: tokens.border)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.book_outlined, size: 16, color: tokens.primaryAccent),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                activeSet?.displayName(isZh) ??
+                                    (isZh ? '全部项目 (${_projects.length})' : 'Projects (${_projects.length})'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if (team != null &&
+                                team.can(MoeflowPermissions.createProject, isSiteAdmin: isAdmin))
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: isZh ? '新建四模式项目' : 'Create Project',
+                                onPressed: () =>
+                                    _showCreateProjectSheet(team, openInNewScreen: false),
+                                icon: Icon(
+                                  Icons.add_circle_outline_rounded,
+                                  size: 19,
+                                  color: tokens.primaryAccent,
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FilterChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              isZh ? '含归档 / 完结' : 'Include Archived',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            selected: _includeFinished,
+                            onSelected: (val) {
+                              setState(() => _includeFinished = val);
+                              _reloadProjectsOnly();
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: _loadingDetails
+                        ? const Center(child: CircularProgressIndicator())
+                        : _projects.isEmpty
+                            ? MoeflowEmptyOrErrorView(
+                                icon: Icons.folder_open_rounded,
+                                title: isZh ? '暂无项目' : 'No projects',
+                                actionLabel: team != null &&
+                                        team.can(
+                                          MoeflowPermissions.createProject,
+                                          isSiteAdmin: isAdmin,
+                                        )
+                                    ? (isZh ? '新建项目' : 'Create Project')
+                                    : null,
+                                onAction: team != null
+                                    ? () => _showCreateProjectSheet(team, openInNewScreen: false)
+                                    : null,
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.all(10),
+                                itemCount: _projects.length,
+                                separatorBuilder: (_, _) => const SizedBox(height: 8),
+                                itemBuilder: (context, idx) {
+                                  final proj = _projects[idx];
+                                  return ProjectSummaryCard(
+                                    project: proj,
+                                    localeCode: ctrl.localeCode,
+                                    isSelected: proj.id == selectedProject?.id,
+                                    compact: true,
+                                    onTap: () => setState(() => _selectedProjectId = proj.id),
+                                  );
+                                },
+                              ),
+                  ),
+                ],
+              ),
+            ),
+            VerticalDivider(width: 1, color: tokens.border),
+
+            // Column 3: Inline Images Grid & Project Toolbar (NO need to jump to a project route!)
+            Expanded(
+              child: selectedProject == null
+                  ? MoeflowEmptyOrErrorView(
+                      icon: Icons.photo_library_outlined,
+                      title: isZh ? '选择一个项目查看图片页稿' : 'Select a project to view images',
+                      message: isZh
+                          ? '在左侧选择项目集与项目，即可直接在此浏览页稿与进入标号翻译。'
+                          : 'Select a project set and project on the left to view its manga pages directly here.',
+                    )
+                  : ProjectFilesPane(
+                      projectId: selectedProject.id,
+                      initialProject: selectedProject,
+                      embeddedInDesktopWorkspace: true,
+                      onProjectMutated: () => _reloadProjectsOnly(showSpinner: false),
+                    ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
