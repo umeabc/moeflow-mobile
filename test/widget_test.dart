@@ -252,14 +252,20 @@ void main() {
       await tester.pumpWidget(MoeflowMobileApp(controller: controller));
       await tester.pump();
 
-      // Zero network requests on unauthenticated startup; login screen is instant
+      // Zero network requests & empty server URL on fresh startup (no hardcoded defaults)
       expect(adapter.requestCount, 0);
       expect(controller.isInitializing, isFalse);
+      expect(controller.serverConfig.isConfigured, isFalse);
+      expect(controller.recentServers, isEmpty);
       expect(find.text('萌翻'), findsOneWidget);
       expect(find.byKey(const Key('server_url_input')), findsOneWidget);
       expect(find.byKey(const Key('auth_captcha_input')), findsOneWidget);
 
-      // Tapping captcha box fetches captcha on demand
+      // User enters a server address, then tapping captcha box fetches captcha on demand
+      await tester.enterText(
+        find.byKey(const Key('server_url_input')),
+        'http://172.29.133.24',
+      );
       final captchaBtn = find.byKey(const Key('captcha_refresh_btn'));
       await tester.ensureVisible(captchaBtn);
       await tester.pump();
@@ -282,6 +288,8 @@ void main() {
 
     testWidgets('renders authenticated WorkspaceShell with 4-mode project card', (tester) async {
       SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
         'moeflow.auth_token': 'fake_valid_jwt',
       });
       final prefs = await SharedPreferences.getInstance();

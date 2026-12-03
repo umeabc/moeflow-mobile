@@ -14,6 +14,13 @@ class ServerUrlConfig {
     required this.apiBaseUrl,
   });
 
+  static const ServerUrlConfig empty = ServerUrlConfig(
+    origin: '',
+    apiBaseUrl: '',
+  );
+
+  bool get isConfigured => origin.isNotEmpty && apiBaseUrl.isNotEmpty;
+
   /// Clean server origin without trailing slash, e.g. `https://moeflow.example.com`.
   final String origin;
 

@@ -34,6 +34,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
   List<MoeflowTarget> _targets = const [];
   MoeflowTarget? _selectedTarget;
   List<MoeflowFile> _files = const [];
+  final Set<String> _selectedFileIds = <String>{};
 
   bool _loading = true;
   bool _uploading = false;
@@ -91,6 +92,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         _targets = targets;
         _selectedTarget = chosenTarget;
         _files = files;
+        _selectedFileIds.removeWhere((id) => !files.any((f) => f.id == id));
       });
     } catch (e) {
       if (!mounted) return;
@@ -243,58 +245,103 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
     final proj = _project;
     final target = _selectedTarget;
 
+    final screenSize = MediaQuery.sizeOf(context);
+    final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
+    final selectedFiles = _selectedFileIds.isEmpty
+        ? _files.where((f) => f.isImage && !f.isBlocked).toList()
+        : _files.where((f) => _selectedFileIds.contains(f.id) && f.isImage && !f.isBlocked).toList();
+
+    Future<void> openAiTranslate() async {
+      if (target == null || selectedFiles.isEmpty) return;
+      final changed = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => AiTranslateSheet(
+          files: selectedFiles,
+          target: target,
+        ),
+      );
+      if (changed == true && mounted) {
+        _loadProjectAndFiles();
+      }
+    }
+
+    Future<void> openExport() async {
+      if (proj == null || target == null) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => ExportDrawerSheet(
+          project: proj,
+          target: target,
+          selectedFileIds: _selectedFileIds.isNotEmpty ? _selectedFileIds.toList() : null,
+        ),
+      );
+      if (mounted) _loadProjectAndFiles();
+    }
+
+    Future<void> openSocialImport() async {
+      if (proj == null) return;
+      final refreshed = await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => SocialImportSheet(projectId: proj.id),
+      );
+      if (refreshed == true && mounted) {
+        _loadProjectAndFiles();
+      }
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(proj?.name ?? (isZh ? '项目详情' : 'Project')),
-        actions: [
-          if (proj != null &&
-              target != null &&
-              proj.isWorking &&
-              _files.isNotEmpty &&
-              proj.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
-            IconButton(
-              tooltip: isZh ? 'AI 批量机翻' : 'AI Batch Translate',
-              onPressed: () async {
-                final changed = await showModalBottomSheet<bool>(
-                  context: context,
-                  isScrollControlled: true,
-                  useSafeArea: true,
-                  builder: (_) => AiTranslateSheet(
-                    files: _files.where((f) => f.isImage && !f.isBlocked).toList(),
-                    target: target,
+        actions: isWideLandscape
+            ? [
+                if (proj != null)
+                  IconButton(
+                    tooltip: isZh ? '刷新' : 'Refresh',
+                    onPressed: _loadProjectAndFiles,
+                    icon: const Icon(Icons.refresh_rounded),
                   ),
-                );
-                if (changed == true && mounted) {
-                  _loadProjectAndFiles();
-                }
-              },
-              icon: const Icon(Icons.auto_awesome_rounded),
-            ),
-          if (proj != null &&
-              target != null &&
-              proj.can(MoeflowPermissions.outputTra, isSiteAdmin: isAdmin))
-            IconButton(
-              tooltip: isZh ? '导出译制包' : 'Export',
-              onPressed: () async {
-                await showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  useSafeArea: true,
-                  builder: (_) => ExportDrawerSheet(project: proj, target: target),
-                );
-                if (mounted) _loadProjectAndFiles();
-              },
-              icon: const Icon(Icons.archive_outlined),
-            ),
-          if (proj != null)
-            IconButton(
-              tooltip: isZh ? '项目设置与作者模板' : 'Project Settings',
-              onPressed: _showProjectSettingsSheet,
-              icon: const Icon(Icons.tune_rounded),
-            ),
-        ],
+                if (proj != null)
+                  IconButton(
+                    tooltip: isZh ? '项目设置与作者模板' : 'Project Settings',
+                    onPressed: _showProjectSettingsSheet,
+                    icon: const Icon(Icons.tune_rounded),
+                  ),
+              ]
+            : [
+                if (proj != null &&
+                    target != null &&
+                    proj.isWorking &&
+                    _files.isNotEmpty &&
+                    proj.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+                  IconButton(
+                    tooltip: isZh ? 'AI 批量机翻' : 'AI Batch Translate',
+                    onPressed: openAiTranslate,
+                    icon: const Icon(Icons.auto_awesome_rounded),
+                  ),
+                if (proj != null &&
+                    target != null &&
+                    proj.can(MoeflowPermissions.outputTra, isSiteAdmin: isAdmin))
+                  IconButton(
+                    tooltip: isZh ? '导出译制包' : 'Export',
+                    onPressed: openExport,
+                    icon: const Icon(Icons.archive_outlined),
+                  ),
+                if (proj != null)
+                  IconButton(
+                    tooltip: isZh ? '项目设置与作者模板' : 'Project Settings',
+                    onPressed: _showProjectSettingsSheet,
+                    icon: const Icon(Icons.tune_rounded),
+                  ),
+              ],
       ),
-      floatingActionButton: proj != null &&
+      floatingActionButton: !isWideLandscape &&
+              proj != null &&
               proj.isWorking &&
               proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin)
           ? Column(
@@ -304,17 +351,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                 FloatingActionButton.small(
                   heroTag: 'social_import_fab',
                   tooltip: isZh ? '社媒/链接导入' : 'Import from X/Pixiv/URL',
-                  onPressed: () async {
-                    final refreshed = await showModalBottomSheet<bool>(
-                      context: context,
-                      isScrollControlled: true,
-                      useSafeArea: true,
-                      builder: (_) => SocialImportSheet(projectId: proj.id),
-                    );
-                    if (refreshed == true && mounted) {
-                      _loadProjectAndFiles();
-                    }
-                  },
+                  onPressed: openSocialImport,
                   child: const Icon(Icons.add_link_rounded),
                 ),
                 const SizedBox(height: 10),
@@ -347,80 +384,228 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                     value: _uploadTotal > 0 ? _uploadDone / _uploadTotal : null,
                   ),
 
-                // Project Mode + Target Language + Filter Bar
+                // Project Toolbar (PC / Landscape inline web toolbar vs Portrait compact stack)
                 if (proj != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            ProjectModeBadge(
-                              withProofread: proj.withProofread,
-                              withAuthor: proj.withAuthor,
-                              localeCode: ctrl.localeCode,
-                            ),
-                            const SizedBox(width: 8),
-                            if (proj.isArchived)
-                              Chip(
-                                visualDensity: VisualDensity.compact,
-                                label: Text(
-                                  isZh ? '已归档（只读）' : 'Archived (Read-only)',
-                                  style: const TextStyle(fontSize: 11.5),
-                                ),
+                  isWideLandscape
+                      ? Container(
+                          padding: const EdgeInsets.fromLTRB(20, 10, 20, 10),
+                          decoration: BoxDecoration(
+                            color: tokens.surface,
+                            border: Border(bottom: BorderSide(color: tokens.border)),
+                          ),
+                          child: Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              ProjectModeBadge(
+                                withProofread: proj.withProofread,
+                                withAuthor: proj.withAuthor,
+                                localeCode: ctrl.localeCode,
                               ),
-                            const Spacer(),
-                            if (_targets.isNotEmpty)
-                              DropdownButton<String>(
-                                value: target?.id,
-                                underline: const SizedBox.shrink(),
-                                items: [
-                                  for (final t in _targets)
-                                    DropdownMenuItem(
-                                      value: t.id,
-                                      child: Text(
-                                        '→ ${t.language.displayName(isZh)}',
-                                        style: TextStyle(
-                                          color: tokens.textPrimary,
-                                          fontWeight: FontWeight.w600,
-                                          fontSize: 13.5,
+                              if (proj.isArchived)
+                                Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    isZh ? '已归档（只读）' : 'Archived',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                ),
+                              if (_targets.isNotEmpty)
+                                DropdownButton<String>(
+                                  value: target?.id,
+                                  underline: const SizedBox.shrink(),
+                                  items: [
+                                    for (final t in _targets)
+                                      DropdownMenuItem(
+                                        value: t.id,
+                                        child: Text(
+                                          '→ ${t.language.displayName(isZh)}',
+                                          style: TextStyle(
+                                            color: tokens.textPrimary,
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 13.5,
+                                          ),
                                         ),
                                       ),
+                                  ],
+                                  onChanged: (nextId) {
+                                    final next =
+                                        _targets.where((t) => t.id == nextId).firstOrNull;
+                                    if (next != null && next.id != target?.id) {
+                                      setState(() => _selectedTarget = next);
+                                      _reloadFilesOnly();
+                                    }
+                                  },
+                                ),
+                              SizedBox(
+                                width: 220,
+                                child: TextField(
+                                  controller: _fileSearchCtrl,
+                                  decoration: InputDecoration(
+                                    hintText: isZh ? '筛选页稿文件名…' : 'Filter filename…',
+                                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                                    isDense: true,
+                                    suffixIcon: _fileSearchCtrl.text.isNotEmpty
+                                        ? IconButton(
+                                            onPressed: () {
+                                              _fileSearchCtrl.clear();
+                                              _reloadFilesOnly();
+                                            },
+                                            icon: const Icon(Icons.clear_rounded, size: 16),
+                                          )
+                                        : null,
+                                  ),
+                                  onSubmitted: (_) => _reloadFilesOnly(),
+                                ),
+                              ),
+                              if (_files.isNotEmpty)
+                                TextButton.icon(
+                                  onPressed: () {
+                                    setState(() {
+                                      if (_selectedFileIds.length == _files.length) {
+                                        _selectedFileIds.clear();
+                                      } else {
+                                        _selectedFileIds
+                                          ..clear()
+                                          ..addAll(_files.map((f) => f.id));
+                                      }
+                                    });
+                                  },
+                                  icon: Icon(
+                                    _selectedFileIds.length == _files.length
+                                        ? Icons.deselect_outlined
+                                        : Icons.select_all_rounded,
+                                    size: 17,
+                                  ),
+                                  label: Text(
+                                    _selectedFileIds.isEmpty
+                                        ? (isZh ? '全选 (${_files.length})' : 'Select All')
+                                        : (isZh
+                                            ? '已选 ${_selectedFileIds.length} 张'
+                                            : '${_selectedFileIds.length} selected'),
+                                  ),
+                                ),
+                              if (proj.isWorking &&
+                                  proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin)) ...[
+                                MoeflowGradientButton(
+                                  label: _uploading
+                                      ? '$_uploadDone/$_uploadTotal'
+                                      : (isZh ? '上传页稿' : 'Upload'),
+                                  icon: Icons.upload_file_rounded,
+                                  compact: true,
+                                  onPressed: _uploading ? null : _pickAndUploadImages,
+                                ),
+                                OutlinedButton.icon(
+                                  onPressed: openSocialImport,
+                                  icon: const Icon(Icons.add_link_rounded, size: 17),
+                                  label: Text(isZh ? '社媒导入' : 'Import URL'),
+                                ),
+                              ],
+                              if (target != null &&
+                                  proj.isWorking &&
+                                  _files.isNotEmpty &&
+                                  proj.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+                                OutlinedButton.icon(
+                                  onPressed: openAiTranslate,
+                                  icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                                  label: Text(
+                                    _selectedFileIds.isEmpty
+                                        ? (isZh ? 'AI 机翻' : 'AI Translate')
+                                        : (isZh
+                                            ? 'AI 机翻 (${_selectedFileIds.length})'
+                                            : 'AI (${_selectedFileIds.length})'),
+                                  ),
+                                ),
+                              if (target != null &&
+                                  proj.can(MoeflowPermissions.outputTra, isSiteAdmin: isAdmin))
+                                OutlinedButton.icon(
+                                  onPressed: openExport,
+                                  icon: const Icon(Icons.archive_outlined, size: 17),
+                                  label: Text(
+                                    _selectedFileIds.isEmpty
+                                        ? (isZh ? '导出' : 'Export')
+                                        : (isZh
+                                            ? '导出 (${_selectedFileIds.length})'
+                                            : 'Export (${_selectedFileIds.length})'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  ProjectModeBadge(
+                                    withProofread: proj.withProofread,
+                                    withAuthor: proj.withAuthor,
+                                    localeCode: ctrl.localeCode,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  if (proj.isArchived)
+                                    Chip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        isZh ? '已归档（只读）' : 'Archived (Read-only)',
+                                        style: const TextStyle(fontSize: 11.5),
+                                      ),
+                                    ),
+                                  const Spacer(),
+                                  if (_targets.isNotEmpty)
+                                    DropdownButton<String>(
+                                      value: target?.id,
+                                      underline: const SizedBox.shrink(),
+                                      items: [
+                                        for (final t in _targets)
+                                          DropdownMenuItem(
+                                            value: t.id,
+                                            child: Text(
+                                              '→ ${t.language.displayName(isZh)}',
+                                              style: TextStyle(
+                                                color: tokens.textPrimary,
+                                                fontWeight: FontWeight.w600,
+                                                fontSize: 13.5,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                      onChanged: (nextId) {
+                                        final next =
+                                            _targets.where((t) => t.id == nextId).firstOrNull;
+                                        if (next != null && next.id != target?.id) {
+                                          setState(() => _selectedTarget = next);
+                                          _reloadFilesOnly();
+                                        }
+                                      },
                                     ),
                                 ],
-                                onChanged: (nextId) {
-                                  final next = _targets.where((t) => t.id == nextId).firstOrNull;
-                                  if (next != null && next.id != target?.id) {
-                                    setState(() => _selectedTarget = next);
-                                    _reloadFilesOnly();
-                                  }
-                                },
                               ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _fileSearchCtrl,
-                          decoration: InputDecoration(
-                            hintText: isZh ? '按页稿文件名筛选…' : 'Filter pages by filename…',
-                            prefixIcon: const Icon(Icons.search_rounded),
-                            isDense: true,
-                            suffixIcon: _fileSearchCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    onPressed: () {
-                                      _fileSearchCtrl.clear();
-                                      _reloadFilesOnly();
-                                    },
-                                    icon: const Icon(Icons.clear_rounded, size: 18),
-                                  )
-                                : null,
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _fileSearchCtrl,
+                                decoration: InputDecoration(
+                                  hintText: isZh ? '按页稿文件名筛选…' : 'Filter pages by filename…',
+                                  prefixIcon: const Icon(Icons.search_rounded),
+                                  isDense: true,
+                                  suffixIcon: _fileSearchCtrl.text.isNotEmpty
+                                      ? IconButton(
+                                          onPressed: () {
+                                            _fileSearchCtrl.clear();
+                                            _reloadFilesOnly();
+                                          },
+                                          icon: const Icon(Icons.clear_rounded, size: 18),
+                                        )
+                                      : null,
+                                ),
+                                onSubmitted: (_) => _reloadFilesOnly(),
+                              ),
+                            ],
                           ),
-                          onSubmitted: (_) => _reloadFilesOnly(),
                         ),
-                      ],
-                    ),
-                  ),
 
                 Expanded(
                   child: _loading
@@ -430,37 +615,88 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                               icon: Icons.collections_outlined,
                               title: isZh ? '暂无页稿' : 'No Manga Pages Yet',
                               message: isZh
-                                  ? '点击右下角上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。'
-                                  : 'Tap Upload Pages or use the link button to import from X, Bluesky, or Pixiv.',
+                                  ? '上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。'
+                                  : 'Upload manga pages or import from X, Bluesky, or Pixiv.',
                             )
                           : RefreshIndicator(
                               onRefresh: _loadProjectAndFiles,
-                              child: ListView.separated(
-                                padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
-                                itemCount: _files.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 12),
-                                itemBuilder: (context, idx) {
-                                  final f = _files[idx];
-                                  return FileCardWidget(
-                                    file: f,
-                                    project: proj!,
-                                    onOpenEditor: () => _openEditor(f),
-                                    onFileUpdated: (updated) {
-                                      setState(() {
-                                        _files = [
-                                          for (final item in _files)
-                                            if (item.id == updated.id) updated else item,
-                                        ];
-                                      });
-                                    },
-                                    onFileDeleted: () {
-                                      setState(() {
-                                        _files = _files.where((item) => item.id != f.id).toList();
-                                      });
-                                    },
-                                  );
-                                },
-                              ),
+                              child: isWideLandscape
+                                  ? GridView.builder(
+                                      padding: const EdgeInsets.all(20),
+                                      gridDelegate:
+                                          SliverGridDelegateWithMaxCrossAxisExtent(
+                                        maxCrossAxisExtent: 232,
+                                        mainAxisExtent: (proj!.withProofread && proj.withAuthor)
+                                            ? 344
+                                            : (proj.withProofread || proj.withAuthor)
+                                                ? 324
+                                                : 304,
+                                        crossAxisSpacing: 14,
+                                        mainAxisSpacing: 14,
+                                      ),
+                                      itemCount: _files.length,
+                                      itemBuilder: (context, idx) {
+                                        final f = _files[idx];
+                                        return FileCardWidget(
+                                          file: f,
+                                          project: proj,
+                                          gridMode: true,
+                                          isSelected: _selectedFileIds.contains(f.id),
+                                          onToggleSelect: (sel) {
+                                            setState(() {
+                                              if (sel) {
+                                                _selectedFileIds.add(f.id);
+                                              } else {
+                                                _selectedFileIds.remove(f.id);
+                                              }
+                                            });
+                                          },
+                                          onOpenEditor: () => _openEditor(f),
+                                          onFileUpdated: (updated) {
+                                            setState(() {
+                                              _files = [
+                                                for (final item in _files)
+                                                  if (item.id == updated.id) updated else item,
+                                              ];
+                                            });
+                                          },
+                                          onFileDeleted: () {
+                                            setState(() {
+                                              _selectedFileIds.remove(f.id);
+                                              _files =
+                                                  _files.where((item) => item.id != f.id).toList();
+                                            });
+                                          },
+                                        );
+                                      },
+                                    )
+                                  : ListView.separated(
+                                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
+                                      itemCount: _files.length,
+                                      separatorBuilder: (_, _) => const SizedBox(height: 12),
+                                      itemBuilder: (context, idx) {
+                                        final f = _files[idx];
+                                        return FileCardWidget(
+                                          file: f,
+                                          project: proj!,
+                                          onOpenEditor: () => _openEditor(f),
+                                          onFileUpdated: (updated) {
+                                            setState(() {
+                                              _files = [
+                                                for (final item in _files)
+                                                  if (item.id == updated.id) updated else item,
+                                              ];
+                                            });
+                                          },
+                                          onFileDeleted: () {
+                                            setState(() {
+                                              _files =
+                                                  _files.where((item) => item.id != f.id).toList();
+                                            });
+                                          },
+                                        );
+                                      },
+                                    ),
                             ),
                 ),
               ],

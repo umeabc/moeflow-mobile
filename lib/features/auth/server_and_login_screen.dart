@@ -70,13 +70,21 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
 
   Future<void> _refreshCaptcha({bool reportError = false}) async {
     if (_loadingCaptcha) return;
+    final ctrl = MoeflowScope.read(context);
+    final typedServer = _serverUrlCtrl.text.trim();
+    if (typedServer.isEmpty && !ctrl.serverConfig.isConfigured) {
+      if (reportError) {
+        setState(() {
+          _errorBanner = ctrl.isZh ? '请先输入服务器地址' : 'Please enter a server URL first.';
+        });
+      }
+      return;
+    }
     setState(() {
       _loadingCaptcha = true;
       if (reportError) _errorBanner = null;
     });
     try {
-      final ctrl = MoeflowScope.read(context);
-      final typedServer = _serverUrlCtrl.text.trim();
       if (typedServer.isNotEmpty) {
         ctrl.setServerUrlDraft(typedServer);
       }
@@ -101,8 +109,14 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   }
 
   Future<void> _probeServer([String? presetUrl]) async {
+    final ctrl = MoeflowScope.read(context);
     final raw = (presetUrl ?? _serverUrlCtrl.text).trim();
-    if (raw.isEmpty) return;
+    if (raw.isEmpty) {
+      setState(() {
+        _errorBanner = ctrl.isZh ? '请先输入服务器地址' : 'Please enter a server URL first.';
+      });
+      return;
+    }
     if (presetUrl != null) {
       _serverUrlCtrl.text = presetUrl;
     }
@@ -142,8 +156,13 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     });
 
     try {
-      // Ensure server URL matches input field before auth
+      // Ensure a server URL is provided and matches the input field before auth
       final typedServer = _serverUrlCtrl.text.trim();
+      if (typedServer.isEmpty && !ctrl.serverConfig.isConfigured) {
+        throw MoeflowApiException(
+          message: isZh ? '请先输入服务器地址' : 'Please enter a server URL first.',
+        );
+      }
       if (typedServer.isNotEmpty && typedServer != ctrl.serverConfig.origin) {
         await ctrl.connectToServer(typedServer);
       }
@@ -310,19 +329,21 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                           ),
                         ],
                       ),
-                      if (ctrl.recentServers.length > 1) ...[
+                      if (ctrl.recentServers.isNotEmpty) ...[
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: [
                             for (final srv in ctrl.recentServers)
-                              ActionChip(
+                              InputChip(
                                 label: Text(
                                   srv.replaceFirst(RegExp(r'^https?://'), ''),
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
                                 onPressed: () => _probeServer(srv),
+                                onDeleted: () => ctrl.removeRecentServer(srv),
+                                deleteButtonTooltipMessage: isZh ? '移除已保存地址' : 'Remove saved URL',
                               ),
                           ],
                         ),

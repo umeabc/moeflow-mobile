@@ -15,10 +15,12 @@ class ExportDrawerSheet extends StatefulWidget {
     super.key,
     required this.project,
     required this.target,
+    this.selectedFileIds,
   });
 
   final MoeflowProject project;
   final MoeflowTarget target;
+  final List<String>? selectedFileIds;
 
   @override
   State<ExportDrawerSheet> createState() => _ExportDrawerSheetState();
@@ -99,6 +101,7 @@ class _ExportDrawerSheetState extends State<ExportDrawerSheet> {
         type: _exportType,
         typesetter: _typesetterCtrl.text,
         onlyFillEmptyTypesetter: _onlyFillEmptyTypesetter,
+        fileIdsInclude: widget.selectedFileIds,
       );
       await _loadOutputs();
     } catch (e) {

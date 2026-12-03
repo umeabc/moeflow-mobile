@@ -72,120 +72,173 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-            child: Column(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWideLandscape =
+              constraints.maxWidth >= 760 && constraints.maxWidth > constraints.maxHeight;
+
+          final statusBar = Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: tokens.elevated,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: tokens.border),
+            ),
+            child: Row(
               children: [
-                // Segmented status filter bar matching .ProjectList__Statuses
-                Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: tokens.elevated,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: tokens.border),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _StatusFilterPill(
-                          label: ctrl.strings.t('project.working'),
-                          selected: !_showFinishedAndArchived,
-                          onTap: () {
-                            if (_showFinishedAndArchived) {
-                              setState(() => _showFinishedAndArchived = false);
-                              _loadProjects();
-                            }
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: _StatusFilterPill(
-                          label: ctrl.strings.t('project.finishedAndArchived'),
-                          selected: _showFinishedAndArchived,
-                          onTap: () {
-                            if (!_showFinishedAndArchived) {
-                              setState(() => _showFinishedAndArchived = true);
-                              _loadProjects();
-                            }
-                          },
-                        ),
-                      ),
-                    ],
+                Expanded(
+                  child: _StatusFilterPill(
+                    label: ctrl.strings.t('project.working'),
+                    selected: !_showFinishedAndArchived,
+                    onTap: () {
+                      if (_showFinishedAndArchived) {
+                        setState(() => _showFinishedAndArchived = false);
+                        _loadProjects();
+                      }
+                    },
                   ),
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _searchCtrl,
-                  decoration: InputDecoration(
-                    hintText: isZh ? '按项目名称过滤…' : 'Filter projects by name…',
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    isDense: true,
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              _loadProjects();
-                            },
-                            icon: const Icon(Icons.clear_rounded, size: 18),
-                          )
-                        : null,
+                const SizedBox(width: 4),
+                Expanded(
+                  child: _StatusFilterPill(
+                    label: ctrl.strings.t('project.finishedAndArchived'),
+                    selected: _showFinishedAndArchived,
+                    onTap: () {
+                      if (!_showFinishedAndArchived) {
+                        setState(() => _showFinishedAndArchived = true);
+                        _loadProjects();
+                      }
+                    },
                   ),
-                  onSubmitted: (_) => _loadProjects(),
                 ),
               ],
             ),
-          ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _error != null
-                    ? MoeflowEmptyOrErrorView(
-                        icon: Icons.cloud_off_rounded,
-                        title: isZh ? '加载项目失败' : 'Failed to load projects',
-                        message: _error,
-                        actionLabel: isZh ? '重试' : 'Retry',
-                        onAction: _loadProjects,
-                        isError: true,
+          );
+
+          final searchInput = TextField(
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: isZh ? '按项目名称过滤…' : 'Filter projects by name…',
+              prefixIcon: const Icon(Icons.search_rounded),
+              isDense: true,
+              suffixIcon: _searchCtrl.text.isNotEmpty
+                  ? IconButton(
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        _loadProjects();
+                      },
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                    )
+                  : null,
+            ),
+            onSubmitted: (_) => _loadProjects(),
+          );
+
+          return Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  isWideLandscape ? 24 : 16,
+                  isWideLandscape ? 12 : 8,
+                  isWideLandscape ? 24 : 16,
+                  12,
+                ),
+                child: isWideLandscape
+                    ? Row(
+                        children: [
+                          SizedBox(width: 340, child: statusBar),
+                          const Spacer(),
+                          SizedBox(width: 300, child: searchInput),
+                        ],
                       )
-                    : _projects.isEmpty
+                    : Column(
+                        children: [
+                          statusBar,
+                          const SizedBox(height: 10),
+                          searchInput,
+                        ],
+                      ),
+              ),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
                         ? MoeflowEmptyOrErrorView(
-                            icon: Icons.auto_stories_outlined,
-                            title: isZh ? '暂无相关项目' : 'No projects here yet',
-                            message: isZh
-                                ? '前往「团队」标签页浏览团队项目集或创建新项目。'
-                                : 'Open the Teams tab to browse project sets or create a new project.',
+                            icon: Icons.cloud_off_rounded,
+                            title: isZh ? '加载项目失败' : 'Failed to load projects',
+                            message: _error,
+                            actionLabel: isZh ? '重试' : 'Retry',
+                            onAction: _loadProjects,
+                            isError: true,
                           )
-                        : RefreshIndicator(
-                            onRefresh: _loadProjects,
-                            child: ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                              itemCount: _projects.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 12),
-                              itemBuilder: (context, index) {
-                                final proj = _projects[index];
-                                return ProjectSummaryCard(
-                                  project: proj,
-                                  localeCode: ctrl.localeCode,
-                                  onTap: () async {
-                                    await Navigator.of(context).push(
-                                      MaterialPageRoute<void>(
-                                        builder: (_) => ProjectDetailScreen(
-                                          projectId: proj.id,
-                                          initialProject: proj,
+                        : _projects.isEmpty
+                            ? MoeflowEmptyOrErrorView(
+                                icon: Icons.auto_stories_outlined,
+                                title: isZh ? '暂无相关项目' : 'No projects here yet',
+                                message: isZh
+                                    ? '前往「团队」标签页浏览团队项目集或创建新项目。'
+                                    : 'Open the Teams tab to browse project sets or create a new project.',
+                              )
+                            : RefreshIndicator(
+                                onRefresh: _loadProjects,
+                                child: isWideLandscape
+                                    ? GridView.builder(
+                                        padding: const EdgeInsets.fromLTRB(24, 4, 24, 28),
+                                        gridDelegate:
+                                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                                          maxCrossAxisExtent: 420,
+                                          mainAxisExtent: 192,
+                                          crossAxisSpacing: 14,
+                                          mainAxisSpacing: 14,
                                         ),
+                                        itemCount: _projects.length,
+                                        itemBuilder: (context, index) {
+                                          final proj = _projects[index];
+                                          return ProjectSummaryCard(
+                                            project: proj,
+                                            localeCode: ctrl.localeCode,
+                                            onTap: () async {
+                                              await Navigator.of(context).push(
+                                                MaterialPageRoute<void>(
+                                                  builder: (_) => ProjectDetailScreen(
+                                                    projectId: proj.id,
+                                                    initialProject: proj,
+                                                  ),
+                                                ),
+                                              );
+                                              _loadProjects();
+                                            },
+                                          );
+                                        },
+                                      )
+                                    : ListView.separated(
+                                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                                        itemCount: _projects.length,
+                                        separatorBuilder: (_, _) => const SizedBox(height: 12),
+                                        itemBuilder: (context, index) {
+                                          final proj = _projects[index];
+                                          return ProjectSummaryCard(
+                                            project: proj,
+                                            localeCode: ctrl.localeCode,
+                                            onTap: () async {
+                                              await Navigator.of(context).push(
+                                                MaterialPageRoute<void>(
+                                                  builder: (_) => ProjectDetailScreen(
+                                                    projectId: proj.id,
+                                                    initialProject: proj,
+                                                  ),
+                                                ),
+                                              );
+                                              _loadProjects();
+                                            },
+                                          );
+                                        },
                                       ),
-                                    );
-                                    _loadProjects();
-                                  },
-                                );
-                              },
-                            ),
-                          ),
-          ),
-        ],
+                              ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

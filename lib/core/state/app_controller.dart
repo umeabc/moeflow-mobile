@@ -40,14 +40,8 @@ class MoeflowAppController extends ChangeNotifier {
   late final MoeflowApiClient _apiClient;
   final AiTranslateService _aiService;
 
-  ServerUrlConfig _serverConfig = const ServerUrlConfig(
-    origin: 'http://172.29.133.24',
-    apiBaseUrl: 'http://172.29.133.24/api',
-  );
-  List<String> _recentServers = const [
-    'http://172.29.133.24',
-    'https://moeflow.basmc.org',
-  ];
+  ServerUrlConfig _serverConfig = ServerUrlConfig.empty;
+  List<String> _recentServers = const [];
   String? _token;
   MoeflowPaletteId _palette = MoeflowPaletteId.classicPink;
   ThemeMode _themeMode = ThemeMode.system;
@@ -127,9 +121,29 @@ class MoeflowAppController extends ChangeNotifier {
     }
   }
 
+  /// Saves a server origin into persisted quick-access history.
+  Future<void> saveRecentServer(String origin) async {
+    final clean = origin.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) return;
+    final updated = <String>[
+      clean,
+      ..._recentServers.where((u) => u != clean),
+    ].take(6).toList();
+    _recentServers = updated;
+    await _prefs.setStringList(_kRecentServersKey, updated);
+    notifyListeners();
+  }
+
+  /// Removes a saved quick-access server address from history.
+  Future<void> removeRecentServer(String origin) async {
+    _recentServers = _recentServers.where((u) => u != origin).toList();
+    await _prefs.setStringList(_kRecentServersKey, _recentServers);
+    notifyListeners();
+  }
+
   /// Restores an existing saved session only; does NOT touch the network on fresh startup.
   Future<void> bootstrap() async {
-    if (_token == null || _token!.isEmpty) {
+    if (_token == null || _token!.isEmpty || !_serverConfig.isConfigured) {
       _initializing = false;
       notifyListeners();
       return;
@@ -218,6 +232,9 @@ class MoeflowAppController extends ChangeNotifier {
   Future<void> completeAuthentication(String token) async {
     _token = token;
     await _prefs.setString(_kAuthTokenKey, token);
+    if (_serverConfig.isConfigured) {
+      await saveRecentServer(_serverConfig.origin);
+    }
     _apiClient.updateConnection(token: token);
     _currentUser = await _apiClient.getCurrentUser();
     await Future.wait([

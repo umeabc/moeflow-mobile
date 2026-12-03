@@ -56,7 +56,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   _CanvasTool _canvasTool = _CanvasTool.panSelect;
   _WorkbenchTab _activeTab = _WorkbenchTab.translate;
   bool _showOverlayPreview = false;
+  bool _showDesktopFilmstrip = false;
   double _portraitCanvasFraction = 0.50;
+  double _desktopBottomEditorHeight = 276.0;
 
   bool _loadingSources = true;
   bool _savingIndicator = false;
@@ -79,7 +81,14 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     ('・', '・', 1),
     ('♡', '♡', 1),
     ('☆', '☆', 1),
+    ('★', '★', 1),
     ('♪', '♪', 1),
+    ('♬', '♬', 1),
+    ('（）', '（）', 1),
+    ('※', '※', 1),
+    ('○', '○', 1),
+    ('●', '●', 1),
+    ('〆', '〆', 1),
   ];
 
   @override
@@ -557,6 +566,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     final hasPrevPage = pageIdx > 0;
     final hasNextPage = pageIdx >= 0 && pageIdx < widget.projectImages.length - 1;
 
+    final screenSize = MediaQuery.sizeOf(context);
+    final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
+
     return CallbackShortcuts(
       bindings: <ShortcutActivator, VoidCallback>{
         const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _stepMarker(-1),
@@ -574,143 +586,698 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
       child: Focus(
         autofocus: true,
         child: Scaffold(
-      appBar: AppBar(
-        titleSpacing: 4,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _currentFile.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-            ),
-            Text(
-              pageIdx >= 0
-                  ? '${pageIdx + 1} / ${widget.projectImages.length} · ${widget.target.language.displayName(isZh)}'
-                  : widget.target.language.displayName(isZh),
-              style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
-            ),
-          ],
-        ),
-        actions: [
-          if (_savingIndicator)
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8),
-              child: Center(
-                child: SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            ),
-          IconButton(
-            tooltip: isZh ? '上一页' : 'Previous Page',
-            onPressed: hasPrevPage
-                ? () => _loadPage(widget.projectImages[pageIdx - 1])
-                : null,
-            icon: const Icon(Icons.chevron_left_rounded),
-          ),
-          IconButton(
-            tooltip: isZh ? '下一页' : 'Next Page',
-            onPressed: hasNextPage
-                ? () => _loadPage(widget.projectImages[pageIdx + 1])
-                : null,
-            icon: const Icon(Icons.chevron_right_rounded),
-          ),
-          IconButton(
-            tooltip: isZh ? '切换译文气泡预览' : 'Toggle text overlay',
-            onPressed: () => setState(() => _showOverlayPreview = !_showOverlayPreview),
-            icon: Icon(
-              _showOverlayPreview ? Icons.subtitles_rounded : Icons.subtitles_off_outlined,
-              color: _showOverlayPreview ? tokens.primaryAccent : null,
-            ),
-          ),
-          if (widget.project.isWorking &&
-              widget.project.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
-            IconButton(
-              tooltip: isZh ? 'AI 翻译本页' : 'AI Translate Page',
-              onPressed: () async {
-                final changed = await showModalBottomSheet<bool>(
-                  context: context,
-                  isScrollControlled: true,
-                  useSafeArea: true,
-                  builder: (_) => AiTranslateSheet(
-                    files: [_currentFile],
-                    target: widget.target,
-                  ),
-                );
-                if (changed == true && mounted) {
-                  _loadPage(_currentFile);
-                }
-              },
-              icon: const Icon(Icons.auto_awesome_rounded),
-            ),
-        ],
-      ),
-      body: _error != null
-          ? MoeflowEmptyOrErrorView(
-              icon: Icons.broken_image_outlined,
-              title: isZh ? '加载页稿失败' : 'Failed to load page',
-              message: _error,
-              actionLabel: isZh ? '重试' : 'Retry',
-              onAction: () => _loadPage(_currentFile),
-              isError: true,
-            )
-          : LayoutBuilder(
-              builder: (context, constraints) {
-                final isWide = constraints.maxWidth >= 720;
-                final canvasPane = _buildCanvasSection(ctrl, tokens, isZh, isAdmin);
-                final workbenchPane = _buildWorkbenchSection(ctrl, tokens, isZh, isAdmin);
-
-                if (isWide) {
-                  return Row(
+          appBar: isWideLandscape
+              ? null
+              : AppBar(
+                  titleSpacing: 4,
+                  title: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(flex: 58, child: canvasPane),
-                      VerticalDivider(width: 1, color: tokens.border),
-                      Expanded(flex: 42, child: workbenchPane),
+                      Text(
+                        _currentFile.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        pageIdx >= 0
+                            ? '${pageIdx + 1} / ${widget.projectImages.length} · ${widget.target.language.displayName(isZh)}'
+                            : widget.target.language.displayName(isZh),
+                        style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
+                      ),
                     ],
-                  );
-                }
-
-                final canvasHeight =
-                    (constraints.maxHeight * _portraitCanvasFraction).clamp(180.0, constraints.maxHeight - 210.0);
-
-                return Column(
-                  children: [
-                    SizedBox(height: canvasHeight, child: canvasPane),
-                    // Resizable Drag Handle
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onVerticalDragUpdate: (d) {
-                        setState(() {
-                          _portraitCanvasFraction =
-                              ((canvasHeight + d.delta.dy) / constraints.maxHeight)
-                                  .clamp(0.26, 0.72);
-                        });
-                      },
-                      child: Container(
-                        height: 18,
-                        color: tokens.elevated,
-                        alignment: Alignment.center,
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: tokens.borderStrong,
-                            borderRadius: BorderRadius.circular(2),
+                  ),
+                  actions: [
+                    if (_savingIndicator)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 8),
+                        child: Center(
+                          child: SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           ),
                         ),
                       ),
+                    IconButton(
+                      tooltip: isZh ? '上一页' : 'Previous Page',
+                      onPressed: hasPrevPage
+                          ? () => _loadPage(widget.projectImages[pageIdx - 1])
+                          : null,
+                      icon: const Icon(Icons.chevron_left_rounded),
                     ),
-                    Expanded(child: workbenchPane),
+                    IconButton(
+                      tooltip: isZh ? '下一页' : 'Next Page',
+                      onPressed: hasNextPage
+                          ? () => _loadPage(widget.projectImages[pageIdx + 1])
+                          : null,
+                      icon: const Icon(Icons.chevron_right_rounded),
+                    ),
+                    IconButton(
+                      tooltip: isZh ? '切换译文气泡预览' : 'Toggle text overlay',
+                      onPressed: () =>
+                          setState(() => _showOverlayPreview = !_showOverlayPreview),
+                      icon: Icon(
+                        _showOverlayPreview
+                            ? Icons.subtitles_rounded
+                            : Icons.subtitles_off_outlined,
+                        color: _showOverlayPreview ? tokens.primaryAccent : null,
+                      ),
+                    ),
+                    if (widget.project.isWorking &&
+                        widget.project.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+                      IconButton(
+                        tooltip: isZh ? 'AI 翻译本页' : 'AI Translate Page',
+                        onPressed: () async {
+                          final changed = await showModalBottomSheet<bool>(
+                            context: context,
+                            isScrollControlled: true,
+                            useSafeArea: true,
+                            builder: (_) => AiTranslateSheet(
+                              files: [_currentFile],
+                              target: widget.target,
+                            ),
+                          );
+                          if (changed == true && mounted) {
+                            _loadPage(_currentFile);
+                          }
+                        },
+                        icon: const Icon(Icons.auto_awesome_rounded),
+                      ),
                   ],
-                );
-              },
-            ),
+                ),
+          body: _error != null
+              ? MoeflowEmptyOrErrorView(
+                  icon: Icons.broken_image_outlined,
+                  title: isZh ? '加载页稿失败' : 'Failed to load page',
+                  message: _error,
+                  actionLabel: isZh ? '重试' : 'Retry',
+                  onAction: () => _loadPage(_currentFile),
+                  isError: true,
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (isWideLandscape) {
+                      return _buildDesktopWebWorkbench(
+                        ctrl: ctrl,
+                        tokens: tokens,
+                        isZh: isZh,
+                        isAdmin: isAdmin,
+                        pageIdx: pageIdx,
+                        hasPrevPage: hasPrevPage,
+                        hasNextPage: hasNextPage,
+                        maxHeight: constraints.maxHeight,
+                      );
+                    }
+
+                    final canvasPane = _buildCanvasSection(ctrl, tokens, isZh, isAdmin);
+                    final workbenchPane = _buildWorkbenchSection(ctrl, tokens, isZh, isAdmin);
+                    final canvasHeight =
+                        (constraints.maxHeight * _portraitCanvasFraction)
+                            .clamp(180.0, constraints.maxHeight - 210.0);
+
+                    return Column(
+                      children: [
+                        SizedBox(height: canvasHeight, child: canvasPane),
+                        // Resizable Drag Handle (Portrait Mobile)
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onVerticalDragUpdate: (d) {
+                            setState(() {
+                              _portraitCanvasFraction =
+                                  ((canvasHeight + d.delta.dy) / constraints.maxHeight)
+                                      .clamp(0.26, 0.72);
+                            });
+                          },
+                          child: Container(
+                            height: 18,
+                            color: tokens.elevated,
+                            alignment: Alignment.center,
+                            child: Container(
+                              width: 40,
+                              height: 4,
+                              decoration: BoxDecoration(
+                                color: tokens.borderStrong,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Expanded(child: workbenchPane),
+                      ],
+                    );
+                  },
+                ),
         ),
       ),
+    );
+  }
+
+  /// PC / Landscape full-bleed workbench mirroring original MoeFlow web `ImageTranslator.tsx`.
+  Widget _buildDesktopWebWorkbench({
+    required MoeflowAppController ctrl,
+    required MoeflowThemeTokens tokens,
+    required bool isZh,
+    required bool isAdmin,
+    required int pageIdx,
+    required bool hasPrevPage,
+    required bool hasNextPage,
+    required double maxHeight,
+  }) {
+    final textCount = _textSources.length;
+    final translatedCount = _textSources.where((s) => s.isTranslated).length;
+    final checkedCount = _textSources.where((s) => s.isChecked).length;
+
+    return Row(
+      children: [
+        // Collapsible Left Page Filmstrip (ImageSelect visual sidebar)
+        if (_showDesktopFilmstrip) ...[
+          Container(
+            width: 148,
+            color: tokens.surface,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 10, 6, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isZh
+                              ? '页稿 (${widget.projectImages.length})'
+                              : 'Pages (${widget.projectImages.length})',
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => setState(() => _showDesktopFilmstrip = false),
+                        icon: const Icon(Icons.close_rounded, size: 17),
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: tokens.border),
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(8),
+                    itemCount: widget.projectImages.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (_, idx) {
+                      final img = widget.projectImages[idx];
+                      final active = img.id == _currentFile.id;
+                      final thumb = (!img.isGeneratingCover && img.coverUrl.isNotEmpty)
+                          ? ctrl.api.resolveUrl(img.coverUrl)
+                          : '';
+                      return InkWell(
+                        onTap: () => _loadPage(img),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          padding: const EdgeInsets.all(5),
+                          decoration: BoxDecoration(
+                            color: active ? tokens.componentSelected : tokens.elevated,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: active
+                                  ? tokens.focusRing
+                                  : (img.isTypesetCompleted
+                                      ? tokens.typesetDoneBorder
+                                      : tokens.border),
+                              width: active ? 1.8 : 1,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(5),
+                                child: SizedBox(
+                                  height: 92,
+                                  child: thumb.isNotEmpty
+                                      ? CachedNetworkImage(
+                                          imageUrl: thumb,
+                                          fit: BoxFit.cover,
+                                        )
+                                      : ColoredBox(
+                                          color: tokens.canvas,
+                                          child: Center(
+                                            child: Text(
+                                              '#${idx + 1}',
+                                              style: TextStyle(color: tokens.textMuted),
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '${idx + 1}. ${img.name}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          VerticalDivider(width: 1, color: tokens.border),
+        ],
+
+        // Center Full-Bleed Dark Studio Canvas + Floating Web Controls
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildCanvasSection(
+                ctrl,
+                tokens,
+                isZh,
+                isAdmin,
+                darkStudioBackground: true,
+              ),
+
+              // Top-Left Floating Toolbar (Back + Filmstrip + Page Selector + AI + Overlay)
+              Positioned(
+                top: 12,
+                left: 12,
+                right: 12,
+                child: Row(
+                  children: [
+                    Card(
+                      elevation: 3,
+                      margin: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: tokens.border),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isZh ? '返回项目页稿列表' : 'Back to Files',
+                              onPressed: () => Navigator.of(context).maybePop(),
+                              icon: const Icon(Icons.arrow_back_rounded, size: 19),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isZh ? '展开/收起页稿缩略图栏' : 'Toggle Page Strip',
+                              onPressed: () => setState(
+                                () => _showDesktopFilmstrip = !_showDesktopFilmstrip,
+                              ),
+                              icon: Icon(
+                                Icons.view_sidebar_outlined,
+                                size: 19,
+                                color: _showDesktopFilmstrip ? tokens.primaryAccent : null,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 220),
+                              child: DropdownButton<String>(
+                                value: widget.projectImages.any((f) => f.id == _currentFile.id)
+                                    ? _currentFile.id
+                                    : null,
+                                isExpanded: true,
+                                isDense: true,
+                                underline: const SizedBox.shrink(),
+                                items: [
+                                  for (int i = 0; i < widget.projectImages.length; i++)
+                                    DropdownMenuItem(
+                                      value: widget.projectImages[i].id,
+                                      child: Text(
+                                        '${i + 1}. ${widget.projectImages[i].name}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13),
+                                      ),
+                                    ),
+                                ],
+                                onChanged: (nextId) {
+                                  final next = widget.projectImages
+                                      .where((f) => f.id == nextId)
+                                      .firstOrNull;
+                                  if (next != null && next.id != _currentFile.id) {
+                                    _loadPage(next);
+                                  }
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            if (_savingIndicator)
+                              const Padding(
+                                padding: EdgeInsets.only(right: 6),
+                                child: SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    Card(
+                      elevation: 3,
+                      margin: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: tokens.border),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: isZh ? '译文气泡预览' : 'Toggle text overlay',
+                            onPressed: () =>
+                                setState(() => _showOverlayPreview = !_showOverlayPreview),
+                            icon: Icon(
+                              _showOverlayPreview
+                                  ? Icons.subtitles_rounded
+                                  : Icons.subtitles_off_outlined,
+                              size: 19,
+                              color: _showOverlayPreview ? tokens.primaryAccent : null,
+                            ),
+                          ),
+                          if (widget.project.isWorking &&
+                              widget.project.can(MoeflowPermissions.addTra, isSiteAdmin: isAdmin))
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isZh ? 'AI 翻译本页' : 'AI Translate Page',
+                              onPressed: () async {
+                                final changed = await showModalBottomSheet<bool>(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  useSafeArea: true,
+                                  builder: (_) => AiTranslateSheet(
+                                    files: [_currentFile],
+                                    target: widget.target,
+                                  ),
+                                );
+                                if (changed == true && mounted) {
+                                  _loadPage(_currentFile);
+                                }
+                              },
+                              icon: const Icon(Icons.auto_awesome_rounded, size: 19),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Bottom-Center Floating Paging Pill (ImageViewerPagingPanel)
+              if (widget.projectImages.length > 1)
+                Positioned(
+                  bottom: 10,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Card(
+                      elevation: 3,
+                      margin: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                        side: BorderSide(color: tokens.border),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isZh ? '上一页 (Ctrl+←)' : 'Prev Page (Ctrl+Left)',
+                              onPressed: hasPrevPage
+                                  ? () => _loadPage(widget.projectImages[pageIdx - 1])
+                                  : null,
+                              icon: const Icon(Icons.chevron_left_rounded, size: 20),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6),
+                              child: Text(
+                                '${pageIdx + 1} / ${widget.projectImages.length}',
+                                style: TextStyle(
+                                  color: tokens.textPrimary,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: isZh ? '下一页 (Ctrl+→)' : 'Next Page (Ctrl+Right)',
+                              onPressed: hasNextPage
+                                  ? () => _loadPage(widget.projectImages[pageIdx + 1])
+                                  : null,
+                              icon: const Icon(Icons.chevron_right_rounded, size: 20),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        VerticalDivider(width: 1, color: tokens.border),
+
+        // Right 416px Docked `ImageSourceViewer` Column (List on top + Resizable Editor Drawer below)
+        SizedBox(
+          width: 416,
+          child: Container(
+            color: tokens.surface,
+            child: _loadingSources
+                ? const Center(child: CircularProgressIndicator())
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Mode Control + Live Page Stats Header
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SegmentedButton<_WorkbenchTab>(
+                              segments: [
+                                ButtonSegment(
+                                  value: _WorkbenchTab.translate,
+                                  label: Text(ctrl.strings.t('editor.modeTranslate')),
+                                ),
+                                if (widget.project.withProofread)
+                                  ButtonSegment(
+                                    value: _WorkbenchTab.proofread,
+                                    label: Text(ctrl.strings.t('editor.modeProofread')),
+                                  ),
+                                ButtonSegment(
+                                  value: _WorkbenchTab.overview,
+                                  label: Text(ctrl.strings.t('editor.modeOverview')),
+                                ),
+                              ],
+                              selected: {
+                                (!widget.project.withProofread &&
+                                        _activeTab == _WorkbenchTab.proofread)
+                                    ? _WorkbenchTab.translate
+                                    : _activeTab,
+                              },
+                              onSelectionChanged: (sel) =>
+                                  setState(() => _activeTab = sel.first),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Text(
+                                  isZh
+                                      ? '标号 $textCount · 已译 $translatedCount${widget.project.withProofread ? ' · 已校 $checkedCount' : ''}'
+                                      : 'Markers $textCount · TL $translatedCount${widget.project.withProofread ? ' · PR $checkedCount' : ''}',
+                                  style: TextStyle(
+                                    color: tokens.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  isZh ? '右键画布可直接标框外' : 'Right-click canvas = Out',
+                                  style: TextStyle(color: tokens.textMuted, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(height: 1, color: tokens.border),
+
+                      // Upper Scrollable Full Source List (all markers visible at once!)
+                      Expanded(
+                        child: _buildDesktopSourceList(tokens, isZh, isAdmin),
+                      ),
+
+                      // Docked Resizable Bottom Editor Drawer (Translate / Proofread modes)
+                      if (_activeTab != _WorkbenchTab.overview && _selectedSource != null) ...[
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onVerticalDragUpdate: (d) {
+                            setState(() {
+                              _desktopBottomEditorHeight =
+                                  (_desktopBottomEditorHeight - d.delta.dy)
+                                      .clamp(190.0, (maxHeight * 0.62).clamp(240.0, 520.0));
+                            });
+                          },
+                          child: Container(
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: tokens.elevated,
+                              border: Border.symmetric(
+                                horizontal: BorderSide(color: tokens.border),
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: Container(
+                              width: 44,
+                              height: 3.5,
+                              decoration: BoxDecoration(
+                                color: tokens.borderStrong,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          height: _desktopBottomEditorHeight,
+                          child: _activeTab == _WorkbenchTab.proofread
+                              ? _buildProofreadPane(tokens, isZh, isAdmin)
+                              : _buildTranslatePane(tokens, isZh, isAdmin),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Scrollable all-markers list for the right-hand PC `ImageSourceViewer`.
+  Widget _buildDesktopSourceList(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+    final visible =
+        _activeTab == _WorkbenchTab.overview ? _sources : _textSources;
+
+    if (visible.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            isZh
+                ? '暂无标号。\n切换画布左下角「+框内 / +框外」点击气泡，或直接在画布上右键添加框外标号。'
+                : 'No markers yet.\nUse "+In / +Out" on the canvas or right-click to add an Outside marker.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: tokens.textMuted, fontSize: 13, height: 1.5),
+          ),
+        ),
+      );
+    }
+
+    if (_activeTab == _WorkbenchTab.overview) {
+      return _buildOverviewPane(tokens, isZh, isAdmin);
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(10),
+      itemCount: visible.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 6),
+      itemBuilder: (_, idx) {
+        final s = visible[idx];
+        final isSelected = s.id == _selectedSourceId;
+        final bestText = s.bestTranslation?.displayText ?? '';
+        final myText = s.myTranslation?.content ?? '';
+        final preview = bestText.isNotEmpty ? bestText : myText;
+
+        return MoeflowPrismCard(
+          isSelected: isSelected,
+          isTypesetCompleted: s.isChecked && !isSelected,
+          onTap: () => _selectSource(s),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          borderRadius: 10,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: s.isOutside ? tokens.outsideMarkerColor : tokens.insideMarkerColor,
+                  borderRadius: BorderRadius.circular(s.isOutside ? 6 : 13),
+                ),
+                child: Text(
+                  '${idx + 1}',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      preview.isNotEmpty
+                          ? preview
+                          : (isZh ? '（待翻译）' : '(Untranslated)'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: preview.isNotEmpty ? tokens.textPrimary : tokens.textMuted,
+                        fontSize: 13,
+                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                    ),
+                    if (s.content.trim().isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        s.content,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: tokens.textMuted, fontSize: 11),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (s.isChecked)
+                Padding(
+                  padding: const EdgeInsets.only(left: 6, top: 2),
+                  child: Icon(Icons.check_circle_rounded, size: 16, color: tokens.successColor),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -718,8 +1285,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     MoeflowAppController ctrl,
     MoeflowThemeTokens tokens,
     bool isZh,
-    bool isAdmin,
-  ) {
+    bool isAdmin, {
+    bool darkStudioBackground = false,
+  }) {
     final imageUrl = ctrl.api.resolveUrl(_currentFile.url);
     final canAddLabel =
         widget.project.isWorking && widget.project.can(MoeflowPermissions.addLabel, isSiteAdmin: isAdmin);
@@ -727,7 +1295,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
         widget.project.isWorking && widget.project.can(MoeflowPermissions.moveLabel, isSiteAdmin: isAdmin);
 
     return Container(
-      color: tokens.canvas,
+      color: darkStudioBackground ? const Color(0xFF202124) : tokens.canvas,
       child: Stack(
         fit: StackFit.expand,
         children: [

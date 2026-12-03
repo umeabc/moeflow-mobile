@@ -14,6 +14,9 @@ class FileCardWidget extends StatelessWidget {
     required this.onOpenEditor,
     required this.onFileUpdated,
     required this.onFileDeleted,
+    this.gridMode = false,
+    this.isSelected = false,
+    this.onToggleSelect,
   });
 
   final MoeflowFile file;
@@ -21,6 +24,9 @@ class FileCardWidget extends StatelessWidget {
   final VoidCallback onOpenEditor;
   final ValueChanged<MoeflowFile> onFileUpdated;
   final VoidCallback onFileDeleted;
+  final bool gridMode;
+  final bool isSelected;
+  final ValueChanged<bool>? onToggleSelect;
 
   Future<void> _showRoleAndUndoSheet(BuildContext context) async {
     final ctrl = MoeflowScope.read(context);
@@ -412,6 +418,18 @@ class FileCardWidget extends StatelessWidget {
     final resolvedCover =
         (!file.isGeneratingCover && file.coverUrl.isNotEmpty) ? ctrl.api.resolveUrl(file.coverUrl) : '';
 
+    if (gridMode) {
+      return _buildDesktopGridCard(
+        context: context,
+        ctrl: ctrl,
+        tokens: tokens,
+        isZh: isZh,
+        isAdmin: isAdmin,
+        canEditAnyRole: canEditAnyRole,
+        resolvedCover: resolvedCover,
+      );
+    }
+
     return MoeflowPrismCard(
       isTypesetCompleted: file.isTypesetCompleted,
       onTap: file.availableInProject && !file.isBlocked && !file.isWaitingUpload
@@ -613,6 +631,312 @@ class FileCardWidget extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+
+  /// Visual card mirroring original MoeFlow web `FileItem.tsx` for PC / Landscape grids.
+  Widget _buildDesktopGridCard({
+    required BuildContext context,
+    required MoeflowAppController ctrl,
+    required MoeflowThemeTokens tokens,
+    required bool isZh,
+    required bool isAdmin,
+    required bool canEditAnyRole,
+    required String resolvedCover,
+  }) {
+    final canOpen = file.availableInProject && !file.isBlocked && !file.isWaitingUpload;
+
+    Widget coverWidget;
+    if (file.isBlocked) {
+      coverWidget = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.block_rounded, color: tokens.errorColor, size: 28),
+          const SizedBox(height: 4),
+          Text(isZh ? '图片已屏蔽' : 'Blocked', style: TextStyle(color: tokens.errorColor, fontSize: 12)),
+        ],
+      );
+    } else if (file.isWaitingUpload) {
+      coverWidget = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.cloud_upload_outlined, color: tokens.warningColor, size: 28),
+          const SizedBox(height: 4),
+          Text(
+            isZh ? '待上传同名图片' : 'Waiting upload',
+            style: TextStyle(color: tokens.warningColor, fontSize: 11.5),
+          ),
+        ],
+      );
+    } else if (file.isGeneratingCover || resolvedCover.isEmpty) {
+      coverWidget = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.hourglass_top_rounded, color: tokens.textMuted, size: 26),
+          const SizedBox(height: 4),
+          Text(
+            isZh ? '缩略图生成中…' : 'Generating thumb…',
+            style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
+          ),
+        ],
+      );
+    } else {
+      coverWidget = CachedNetworkImage(
+        imageUrl: resolvedCover,
+        fit: BoxFit.cover,
+        width: double.infinity,
+        height: double.infinity,
+        placeholder: (_, _) => const Center(
+          child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+        ),
+        errorWidget: (_, _, _) => Icon(Icons.broken_image_outlined, color: tokens.textMuted),
+      );
+    }
+
+    return MoeflowPrismCard(
+      isTypesetCompleted: file.isTypesetCompleted,
+      isSelected: isSelected,
+      onTap: canOpen ? onOpenEditor : null,
+      padding: EdgeInsets.zero,
+      borderRadius: 12,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Top Cover Preview with corner Select Checkbox + Quick Actions Menu
+          SizedBox(
+            height: 162,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: tokens.elevated, child: coverWidget),
+                if (onToggleSelect != null)
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.42),
+                      borderRadius: BorderRadius.circular(8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => onToggleSelect!(!isSelected),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(
+                            isSelected
+                                ? Icons.check_box_rounded
+                                : Icons.check_box_outline_blank_rounded,
+                            size: 20,
+                            color: isSelected ? tokens.focusRing : Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  top: 6,
+                  right: 6,
+                  child: Material(
+                    color: Colors.black.withValues(alpha: 0.42),
+                    borderRadius: BorderRadius.circular(8),
+                    child: PopupMenuButton<String>(
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(Icons.more_horiz_rounded, size: 20, color: Colors.white),
+                      onSelected: (action) {
+                        switch (action) {
+                          case 'roles':
+                            _showRoleAndUndoSheet(context);
+                          case 'rename':
+                            _showRenameDialog(context);
+                          case 'delete':
+                            _confirmDelete(context);
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        if (canEditAnyRole)
+                          PopupMenuItem(
+                            value: 'roles',
+                            child: Text(isZh ? '编辑署名 / 撤回完成' : 'Edit Credits / Undo'),
+                          ),
+                        if (project.isWorking &&
+                            project.can(MoeflowPermissions.renameFile, isSiteAdmin: isAdmin))
+                          PopupMenuItem(
+                            value: 'rename',
+                            child: Text(isZh ? '重命名页稿' : 'Rename'),
+                          ),
+                        if (project.isWorking &&
+                            project.can(MoeflowPermissions.deleteFile, isSiteAdmin: isAdmin))
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Text(
+                              isZh ? '删除页稿' : 'Delete',
+                              style: TextStyle(color: tokens.errorColor),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (file.isTypesetCompleted || file.isPendingReview)
+                  Positioned(
+                    left: 6,
+                    bottom: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: (file.isTypesetCompleted ? tokens.successColor : tokens.warningColor)
+                            .withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        file.isTypesetCompleted
+                            ? (isZh ? '已嵌字 ✓' : 'Typeset ✓')
+                            : (isZh ? '待审核' : 'Pending'),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          // Bottom Filename, Progress Counters & Compact Role Rows
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    file.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: tokens.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      _CountBadge(
+                        label: isZh ? '译' : 'TL',
+                        done: file.effectiveTranslatedCount,
+                        total: file.sourceCount,
+                        accent: tokens.primaryAccent,
+                      ),
+                      if (project.withProofread) ...[
+                        const SizedBox(width: 6),
+                        _CountBadge(
+                          label: isZh ? '校' : 'PR',
+                          done: file.effectiveCheckedCount,
+                          total: file.sourceCount,
+                          accent: tokens.focusRing,
+                        ),
+                      ],
+                      const Spacer(),
+                      if (canEditAnyRole)
+                        InkWell(
+                          onTap: () => _showRoleAndUndoSheet(context),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(Icons.edit_outlined, size: 15, color: tokens.textSecondary),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _CompactGridRoleLine(
+                          label: isZh ? '翻译' : 'TL',
+                          value: file.translator,
+                          accent: tokens.primaryAccent,
+                        ),
+                        if (project.withProofread)
+                          _CompactGridRoleLine(
+                            label: isZh ? '校对' : 'PR',
+                            value: file.proofreader,
+                            accent: tokens.focusRing,
+                          ),
+                        _CompactGridRoleLine(
+                          label: isZh ? '嵌字' : 'TS',
+                          value: file.typesetter,
+                          accent: tokens.successColor,
+                        ),
+                        if (project.withAuthor)
+                          _CompactGridRoleLine(
+                            label: isZh ? '原作' : 'AU',
+                            value: file.originalAuthor,
+                            accent: tokens.authorMarkerColor,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CompactGridRoleLine extends StatelessWidget {
+  const _CompactGridRoleLine({
+    required this.label,
+    required this.value,
+    required this.accent,
+  });
+
+  final String label;
+  final String value;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = MoeflowThemeTokens.of(context);
+    final trimmed = value.trim();
+    return Row(
+      children: [
+        Container(
+          width: 32,
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: accent,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            trimmed.isEmpty ? '—' : trimmed,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: trimmed.isEmpty ? tokens.textMuted : tokens.textPrimary,
+              fontSize: 11.5,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

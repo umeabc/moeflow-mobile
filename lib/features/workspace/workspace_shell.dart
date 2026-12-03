@@ -79,7 +79,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isDesktopOrTablet = constraints.maxWidth >= 760;
+        final isDesktopOrTablet =
+            constraints.maxWidth >= 760 && constraints.maxWidth > constraints.maxHeight;
         if (isDesktopOrTablet) {
           final isExtended = constraints.maxWidth >= 1060;
           return Scaffold(
