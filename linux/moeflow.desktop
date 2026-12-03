@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=MoeFlow
+Comment=Collaborative manga translation client for moeflow-irohamod
+Exec=moeflow_mobile
+Icon=moeflow
+Terminal=false
+Categories=Graphics;Utility;Office;
+StartupWMClass=moeflow_mobile

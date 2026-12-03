@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/moeflow_models.dart';
@@ -206,9 +207,10 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   Future<void> _handleCanvasTapUp(
     TapUpDetails details,
     Size renderedRectSize,
-    Offset renderedTopLeft,
-  ) async {
-    if (_canvasTool == _CanvasTool.panSelect) return;
+    Offset renderedTopLeft, {
+    int? forcePositionType,
+  }) async {
+    if (forcePositionType == null && _canvasTool == _CanvasTool.panSelect) return;
     final ctrl = MoeflowScope.read(context);
     final isAdmin = ctrl.currentUser?.admin == true;
     if (!widget.project.isWorking ||
@@ -226,7 +228,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
 
     final normX = (localInImage.dx / renderedRectSize.width).clamp(0.0, 1.0);
     final normY = (localInImage.dy / renderedRectSize.height).clamp(0.0, 1.0);
-    final posType = _canvasTool == _CanvasTool.addOutside ? 2 : 1;
+    final posType = forcePositionType ?? (_canvasTool == _CanvasTool.addOutside ? 2 : 1);
 
     setState(() => _savingIndicator = true);
     try {
@@ -555,7 +557,23 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     final hasPrevPage = pageIdx > 0;
     final hasNextPage = pageIdx >= 0 && pageIdx < widget.projectImages.length - 1;
 
-    return Scaffold(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _stepMarker(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _stepMarker(1),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): () {
+          if (hasPrevPage) _loadPage(widget.projectImages[pageIdx - 1]);
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): () {
+          if (hasNextPage) _loadPage(widget.projectImages[pageIdx + 1]);
+        },
+        const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _zoomBy(1.25),
+        const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _zoomBy(0.8),
+        const SingleActivator(LogicalKeyboardKey.digit0, control: true): _resetZoom,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
       appBar: AppBar(
         titleSpacing: 4,
         title: Column(
@@ -691,6 +709,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                 );
               },
             ),
+        ),
+      ),
     );
   }
 
@@ -730,6 +750,10 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                   behavior: HitTestBehavior.translucent,
                   onTapUp: _canvasTool != _CanvasTool.panSelect
                       ? (details) => _handleCanvasTapUp(details, destSize, topLeft)
+                      : null,
+                  onSecondaryTapUp: canAddLabel
+                      ? (details) =>
+                          _handleCanvasTapUp(details, destSize, topLeft, forcePositionType: 2)
                       : null,
                   child: Stack(
                     children: [

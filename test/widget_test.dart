@@ -304,6 +304,16 @@ void main() {
 
       expect(find.text('Blue Archive 4-Koma #42'), findsOneWidget);
       expect(find.text('翻校嵌作'), findsOneWidget);
+      // Default test surface is 800x600 (>= 760dp) so desktop NavigationRail is shown
+      expect(find.byType(NavigationRail), findsOneWidget);
+
+      // Resize to phone viewport (390x844) and confirm mobile NavigationBar is shown
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pump();
+      expect(find.byType(NavigationBar), findsOneWidget);
     });
   });
 }

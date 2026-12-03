@@ -1,0 +1,134 @@
+name: Build Multi-Platform (Android, Windows, Linux)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Analyze & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - run: flutter pub get
+      - name: Configure Release Keystore (if secrets provided)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/moeflow-release.jks
+          cat > android/key.properties <<EOF
+          storePassword=${{ secrets.ANDROID_STORE_PASSWORD }}
+          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
+          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          storeFile=moeflow-release.jks
+          EOF
+      - name: Build Universal Release APK
+        run: flutter build apk --release
+      - name: Build Split-ABI Release APKs
+        run: flutter build apk --release --split-per-abi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moeflow-android-apks
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-*-release.apk
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows x64
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - run: flutter pub get
+      - name: Build Windows Release
+        run: flutter build windows --release
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "moeflow-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moeflow-windows-x64
+          path: moeflow-windows-x64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x64
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux GTK3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+      - run: flutter pub get
+      - name: Build Linux Release
+        run: flutter build linux --release
+      - name: Package Linux tar.gz (with .desktop & icon)
+        run: |
+          mkdir -p dist-linux/moeflow
+          cp -r build/linux/x64/release/bundle/* dist-linux/moeflow/
+          cp linux/moeflow.desktop dist-linux/moeflow/
+          cp assets/icon/moeflow_logo.png dist-linux/moeflow/moeflow.png
+          tar -czf moeflow-linux-x64.tar.gz -C dist-linux moeflow
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moeflow-linux-x64
+          path: moeflow-linux-x64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish Multi-Platform GitHub Release
+    needs: [ build-android, build-windows, build-linux ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/moeflow-android-apks/*.apk
+            release-artifacts/moeflow-windows-x64/moeflow-windows-x64.zip
+            release-artifacts/moeflow-linux-x64/moeflow-linux-x64.tar.gz

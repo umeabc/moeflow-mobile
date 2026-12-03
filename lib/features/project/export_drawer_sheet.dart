@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -324,6 +325,19 @@ class _ExportDrawerSheetState extends State<ExportDrawerSheet> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       else if (out.isSucceeded && out.link != null && out.link!.isNotEmpty) ...[
+                        IconButton(
+                          tooltip: isZh ? '复制下载链接' : 'Copy download link',
+                          onPressed: () {
+                            final resolved = ctrl.api.resolveUrl(out.link);
+                            Clipboard.setData(ClipboardData(text: resolved));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(isZh ? '已复制下载链接' : 'Download link copied'),
+                              ),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                        ),
                         IconButton(
                           tooltip: isZh ? '分享链接' : 'Share link',
                           onPressed: () => Share.share(ctrl.api.resolveUrl(out.link)),
