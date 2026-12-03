@@ -83,14 +83,33 @@ jobs:
       - run: flutter pub get
       - name: Build Windows Release
         run: flutter build windows --release
-      - name: Package Windows ZIP
+      - name: Package Windows Portable ZIP
         shell: pwsh
         run: |
           Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "moeflow-windows-x64.zip" -Force
+      - name: Build Windows NSIS Installer
+        shell: pwsh
+        run: |
+          $verLine = (Select-String -Path "pubspec.yaml" -Pattern "^version:\s*([^\+\s]+)").Matches[0].Groups[1].Value
+          if (-not $verLine) { $verLine = "1.0.1" }
+          $makensis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $makensis) {
+            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
+              $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
+            } else {
+              choco install nsis -y --no-progress
+              $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
+            }
+          }
+          makensis.exe "/DAPP_VERSION=$verLine" "windows\installer\moeflow_installer.nsi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "moeflow-windows-x64-setup.exe" | Select-Object Name, Length
       - uses: actions/upload-artifact@v4
         with:
           name: moeflow-windows-x64
-          path: moeflow-windows-x64.zip
+          path: |
+            moeflow-windows-x64.zip
+            moeflow-windows-x64-setup.exe
           if-no-files-found: error
 
   build-linux:
@@ -138,4 +157,5 @@ jobs:
           files: |
             release-artifacts/moeflow-android-apks/*.apk
             release-artifacts/moeflow-windows-x64/moeflow-windows-x64.zip
+            release-artifacts/moeflow-windows-x64/moeflow-windows-x64-setup.exe
             release-artifacts/moeflow-linux-x64/moeflow-linux-x64.tar.gz
