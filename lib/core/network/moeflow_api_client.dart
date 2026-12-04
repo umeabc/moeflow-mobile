@@ -1,6 +1,9 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import '../models/moeflow_models.dart';
+import 'http_proxy_config.dart';
 import 'moeflow_api_exception.dart';
 import 'server_url_normalizer.dart';
 
@@ -27,9 +30,11 @@ class MoeflowApiClient {
     required ServerUrlConfig serverConfig,
     this._token,
     this._localeCode = 'zh-CN',
+    this._httpProxy = HttpProxyConfig.empty,
     this.onUnauthorized,
     Dio? dio,
   })  : _serverConfig = serverConfig,
+        _usesCustomDio = dio != null,
         _dio = dio ??
             Dio(
               BaseOptions(
@@ -40,6 +45,9 @@ class MoeflowApiClient {
                 listFormat: ListFormat.multi,
               ),
             ) {
+    if (!_usesCustomDio && _httpProxy.isEnabled) {
+      _applyHttpProxyToDio(_httpProxy);
+    }
     _dio.interceptors.add(
       InterceptorsWrapper(
         onRequest: (options, handler) {
@@ -65,13 +73,49 @@ class MoeflowApiClient {
   }
 
   final Dio _dio;
+  final bool _usesCustomDio;
   ServerUrlConfig _serverConfig;
   String? _token;
   String _localeCode;
+  HttpProxyConfig _httpProxy;
   final void Function()? onUnauthorized;
 
   ServerUrlConfig get serverConfig => _serverConfig;
   String? get token => _token;
+  HttpProxyConfig get httpProxy => _httpProxy;
+
+  void updateHttpProxy(HttpProxyConfig config) {
+    _httpProxy = config;
+    if (_usesCustomDio) return;
+    _applyHttpProxyToDio(config);
+  }
+
+  void _applyHttpProxyToDio(HttpProxyConfig config) {
+    final prev = _dio.httpClientAdapter;
+    if (prev is IOHttpClientAdapter) {
+      prev.close(force: true);
+    }
+    _dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        if (config.isEnabled) {
+          client.findProxy = (_) => config.findProxyDirective;
+          if (config.hasCredentials) {
+            client.addProxyCredentials(
+              config.host,
+              config.port,
+              '',
+              HttpClientBasicCredentials(
+                config.username!,
+                config.password ?? '',
+              ),
+            );
+          }
+        }
+        return client;
+      },
+    );
+  }
 
   void updateConnection({
     ServerUrlConfig? serverConfig,
@@ -391,6 +435,24 @@ class MoeflowApiClient {
         );
         final userMap = (resp.data as Map)['user'] as Map;
         return MoeflowUser.fromJson(Map<String, dynamic>.from(userMap));
+      });
+
+  Future<String?> uploadAvatar({
+    required String type,
+    required String id,
+    required Uint8List bytes,
+    required String filename,
+  }) =>
+      _guard(() async {
+        final cleanName =
+            sanitizeUploadFilename(filename.trim().isEmpty ? 'avatar.jpg' : filename);
+        final form = FormData.fromMap({
+          'type': type,
+          'id': id,
+          'file': MultipartFile.fromBytes(bytes, filename: cleanName),
+        });
+        final resp = await _dio.put<dynamic>('/v1/avatar', data: form);
+        return resp.data is Map ? (resp.data as Map)['avatar']?.toString() : null;
       });
 
   Future<void> changePassword({

@@ -4,11 +4,42 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../i18n/moeflow_strings.dart';
+import '../models/editor_shortcuts.dart';
 import '../models/moeflow_models.dart';
 import '../network/ai_translate_service.dart';
+import '../network/http_proxy_config.dart';
 import '../network/moeflow_api_client.dart';
 import '../network/server_url_normalizer.dart';
 import '../theme/moeflow_palette.dart';
+
+/// What clicking the PC window close button should do.
+enum DesktopCloseBehavior {
+  ask,
+  minimizeToTray,
+  exitApp,
+}
+
+extension DesktopCloseBehaviorExt on DesktopCloseBehavior {
+  String get storageKey => switch (this) {
+        DesktopCloseBehavior.ask => 'ask',
+        DesktopCloseBehavior.minimizeToTray => 'minimize_to_tray',
+        DesktopCloseBehavior.exitApp => 'exit_app',
+      };
+
+  static DesktopCloseBehavior fromStorageKey(String? raw) => switch (raw) {
+        'minimize_to_tray' => DesktopCloseBehavior.minimizeToTray,
+        'exit_app' => DesktopCloseBehavior.exitApp,
+        _ => DesktopCloseBehavior.ask,
+      };
+
+  String label(bool isZh) => switch (this) {
+        DesktopCloseBehavior.ask =>
+          isZh ? '每次询问（最小化到托盘或关闭）' : 'Ask every time (Minimize to tray or close)',
+        DesktopCloseBehavior.minimizeToTray =>
+          isZh ? '最小化到系统托盘' : 'Minimize to system tray',
+        DesktopCloseBehavior.exitApp => isZh ? '直接退出程序' : 'Exit application',
+      };
+}
 
 /// Central application state & persistence controller for MoeFlow Mobile.
 class MoeflowAppController extends ChangeNotifier {
@@ -18,11 +49,13 @@ class MoeflowAppController extends ChangeNotifier {
     AiTranslateService? aiServiceOverride,
   }) : _aiService = aiServiceOverride ?? AiTranslateService() {
     _loadPersistedPreferences();
+    HttpProxyManager.applyGlobalProxy(_httpProxy);
     _apiClient = apiClientOverride ??
         MoeflowApiClient(
           serverConfig: _serverConfig,
           token: _token,
           localeCode: _localeCode,
+          httpProxy: _httpProxy,
           onUnauthorized: handleSessionExpired,
         );
   }
@@ -37,6 +70,10 @@ class MoeflowAppController extends ChangeNotifier {
   static const String _kThemeModeKey = 'moeflow.theme_mode';
   static const String _kLocaleKey = 'moeflow.locale';
   static const String _kLlmConfKey = 'moeflow.llm_conf';
+  static const String _kHttpProxyKey = 'moeflow.http_proxy';
+  static const String _kEditorShortcutsKey = 'moeflow.editor_shortcuts';
+  static const String _kShowQuickPunctuationKey = 'moeflow.show_quick_punctuation';
+  static const String _kDesktopCloseBehaviorKey = 'moeflow.desktop_close_behavior';
 
   final SharedPreferences _prefs;
   late final MoeflowApiClient _apiClient;
@@ -49,6 +86,10 @@ class MoeflowAppController extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
   String _localeCode = 'zh-CN';
   LlmPresetConfig? _savedLlmConfig;
+  HttpProxyConfig _httpProxy = HttpProxyConfig.empty;
+  EditorShortcutsConfig _editorShortcuts = EditorShortcutsConfig.defaults;
+  bool _showQuickPunctuation = true;
+  DesktopCloseBehavior _desktopCloseBehavior = DesktopCloseBehavior.ask;
 
   bool _initializing = false;
   MoeflowUser? _currentUser;
@@ -83,6 +124,11 @@ class MoeflowAppController extends ChangeNotifier {
   List<MoeflowNotice> get notices => _notices;
   int get unreadNoticeCount => _notices.where((n) => !n.read).length;
   LlmPresetConfig? get savedLlmConfig => _savedLlmConfig;
+  HttpProxyConfig get httpProxy => _httpProxy;
+  String get httpProxyRaw => _httpProxy.rawUrl;
+  EditorShortcutsConfig get editorShortcuts => _editorShortcuts;
+  bool get showQuickPunctuation => _showQuickPunctuation;
+  DesktopCloseBehavior get desktopCloseBehavior => _desktopCloseBehavior;
 
   void _loadPersistedPreferences() {
     final savedOrigin = _prefs.getString(_kServerOriginKey);
@@ -131,6 +177,23 @@ class MoeflowAppController extends ChangeNotifier {
             LlmPresetConfig.fromJson(Map<String, dynamic>.from(jsonDecode(rawLlm) as Map));
       } catch (_) {}
     }
+
+    final rawProxy = _prefs.getString(_kHttpProxyKey);
+    if (rawProxy != null && rawProxy.trim().isNotEmpty) {
+      try {
+        _httpProxy = HttpProxyConfig.parse(rawProxy);
+      } catch (_) {
+        _httpProxy = HttpProxyConfig.empty;
+      }
+    }
+
+    _editorShortcuts = EditorShortcutsConfig.decodeJson(
+      _prefs.getString(_kEditorShortcutsKey),
+    );
+    _showQuickPunctuation = _prefs.getBool(_kShowQuickPunctuationKey) ?? true;
+    _desktopCloseBehavior = DesktopCloseBehaviorExt.fromStorageKey(
+      _prefs.getString(_kDesktopCloseBehaviorKey),
+    );
   }
 
   /// Saves a server origin into persisted quick-access history.
@@ -343,6 +406,48 @@ class MoeflowAppController extends ChangeNotifier {
   Future<void> saveLlmConfig(LlmPresetConfig conf) async {
     _savedLlmConfig = conf;
     await _prefs.setString(_kLlmConfKey, jsonEncode(conf.toJson()));
+    notifyListeners();
+  }
+
+  Future<void> setHttpProxy(String rawProxy) async {
+    final parsed = HttpProxyConfig.parse(rawProxy);
+    _httpProxy = parsed;
+    if (parsed.isEnabled) {
+      await _prefs.setString(_kHttpProxyKey, parsed.rawUrl);
+    } else {
+      await _prefs.remove(_kHttpProxyKey);
+    }
+    HttpProxyManager.applyGlobalProxy(parsed);
+    _apiClient.updateHttpProxy(parsed);
+    notifyListeners();
+  }
+
+  Future<void> updateEditorShortcut(
+    EditorShortcutAction action,
+    EditorShortcutBinding binding,
+  ) async {
+    _editorShortcuts = _editorShortcuts.copyWithBinding(action, binding);
+    await _prefs.setString(_kEditorShortcutsKey, _editorShortcuts.encodeJson());
+    notifyListeners();
+  }
+
+  Future<void> resetEditorShortcuts() async {
+    _editorShortcuts = EditorShortcutsConfig.defaults;
+    await _prefs.remove(_kEditorShortcutsKey);
+    notifyListeners();
+  }
+
+  Future<void> setShowQuickPunctuation(bool visible) async {
+    if (_showQuickPunctuation == visible) return;
+    _showQuickPunctuation = visible;
+    await _prefs.setBool(_kShowQuickPunctuationKey, visible);
+    notifyListeners();
+  }
+
+  Future<void> setDesktopCloseBehavior(DesktopCloseBehavior next) async {
+    if (_desktopCloseBehavior == next) return;
+    _desktopCloseBehavior = next;
+    await _prefs.setString(_kDesktopCloseBehaviorKey, next.storageKey);
     notifyListeners();
   }
 }

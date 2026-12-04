@@ -5,10 +5,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/desktop/desktop_tray_service.dart';
+import '../../core/models/editor_shortcuts.dart';
 import '../../core/models/moeflow_models.dart';
 import '../../core/network/moeflow_api_exception.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
+import '../../shared/widgets/editor_shortcuts_dialog.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
 import '../project/ai_translate_sheet.dart';
 
@@ -49,6 +52,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   final TextEditingController _proofreadCtrl = TextEditingController();
   final FocusNode _myTransFocus = FocusNode();
   final FocusNode _proofreadFocus = FocusNode();
+  final ScrollController _quickPunctScrollCtrl = ScrollController();
 
   late MoeflowFile _currentFile;
   List<SourceMarker> _sources = const [];
@@ -110,6 +114,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     _proofreadCtrl.dispose();
     _myTransFocus.dispose();
     _proofreadFocus.dispose();
+    _quickPunctScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -464,17 +469,24 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     if (marker.isAuthor) return;
     final ctrl = MoeflowScope.read(context);
     final isZh = ctrl.isZh;
-    final hasTranslations = marker.myTranslation != null ||
-        marker.translations.isNotEmpty ||
+    final hasLiveDraft = marker.id == _selectedSourceId &&
+        (_myTransCtrl.text.trim().isNotEmpty || _proofreadCtrl.text.trim().isNotEmpty);
+    final hasContext = hasLiveDraft ||
+        (marker.myTranslation?.displayText.trim().isNotEmpty ?? false) ||
+        marker.translations.any((t) => t.displayText.trim().isNotEmpty) ||
+        marker.content.trim().isNotEmpty ||
+        marker.tips.isNotEmpty ||
         marker.hasOtherLanguageTranslation;
 
-    if (hasTranslations) {
+    if (hasContext) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(isZh ? '删除标号？' : 'Delete Marker?'),
           content: Text(
-            isZh ? '该标号下已有译文，确定删除吗？' : 'This marker already has translations. Delete anyway?',
+            isZh
+                ? '该标号下已有内容/译文，确定删除吗？'
+                : 'This marker contains context or translations. Delete anyway?',
           ),
           actions: [
             TextButton(
@@ -491,6 +503,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
       if (ok != true || !mounted) return;
     }
 
+    if (_selectedSourceId == marker.id) {
+      _myTransDebounce?.cancel();
+    }
     setState(() => _savingIndicator = true);
     try {
       await ctrl.api.deleteSource(marker.id);
@@ -567,6 +582,34 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     }
   }
 
+  VoidCallback _shortcutActionCallback(
+    EditorShortcutAction action,
+    int pageIdx,
+    bool hasPrevPage,
+    bool hasNextPage,
+  ) {
+    return switch (action) {
+      EditorShortcutAction.nextMarker =>
+        () => _stepMarker(1, wrap: true, keepTextFocus: true),
+      EditorShortcutAction.prevMarker =>
+        () => _stepMarker(-1, wrap: true, keepTextFocus: true),
+      EditorShortcutAction.prevPage => () {
+          if (hasPrevPage) _loadPage(widget.projectImages[pageIdx - 1]);
+        },
+      EditorShortcutAction.nextPage => () {
+          if (hasNextPage) _loadPage(widget.projectImages[pageIdx + 1]);
+        },
+      EditorShortcutAction.altPrevMarker => () => _stepMarker(-1),
+      EditorShortcutAction.altNextMarker => () => _stepMarker(1),
+      EditorShortcutAction.zoomIn => () => _zoomBy(1.25),
+      EditorShortcutAction.zoomOut => () => _zoomBy(0.8),
+      EditorShortcutAction.resetZoom => _resetZoom,
+      EditorShortcutAction.minimizeToTray => () {
+          DesktopTrayService.instance.minimizeToTray();
+        },
+    };
+  }
+
   KeyEventResult _handleEditorTabKey(FocusNode node, KeyEvent event) {
     if (!mounted) return KeyEventResult.ignored;
     final size = MediaQuery.sizeOf(context);
@@ -578,14 +621,21 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     if (event.logicalKey != LogicalKeyboardKey.tab) {
       return KeyEventResult.ignored;
     }
-    if (HardwareKeyboard.instance.isControlPressed ||
-        HardwareKeyboard.instance.isMetaPressed ||
-        HardwareKeyboard.instance.isAltPressed) {
-      return KeyEventResult.ignored;
+
+    final ctrl = MoeflowScope.read(context);
+    final pageIdx = _currentFileIndex;
+    final hasPrevPage = pageIdx > 0;
+    final hasNextPage = pageIdx >= 0 && pageIdx < widget.projectImages.length - 1;
+    final shortcuts = ctrl.editorShortcuts;
+
+    for (final action in EditorShortcutAction.values) {
+      final binding = shortcuts.bindingFor(action);
+      if (binding.isTabKey && binding.matchesKeyEvent(event)) {
+        _shortcutActionCallback(action, pageIdx, hasPrevPage, hasNextPage)();
+        return KeyEventResult.handled;
+      }
     }
-    final reverse = HardwareKeyboard.instance.isShiftPressed;
-    _stepMarker(reverse ? -1 : 1, wrap: true, keepTextFocus: true);
-    return KeyEventResult.handled;
+    return KeyEventResult.ignored;
   }
 
   @override
@@ -600,21 +650,31 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
 
     final screenSize = MediaQuery.sizeOf(context);
     final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
+    final shortcuts = ctrl.editorShortcuts;
+
+    final Map<ShortcutActivator, VoidCallback> shortcutBindings = isWideLandscape
+        ? {
+            for (final action in EditorShortcutAction.values)
+              if (!shortcuts.bindingFor(action).isTabKey)
+                shortcuts.bindingFor(action).toSingleActivator():
+                    _shortcutActionCallback(action, pageIdx, hasPrevPage, hasNextPage),
+          }
+        : <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _stepMarker(-1),
+            const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _stepMarker(1),
+            const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): () {
+              if (hasPrevPage) _loadPage(widget.projectImages[pageIdx - 1]);
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): () {
+              if (hasNextPage) _loadPage(widget.projectImages[pageIdx + 1]);
+            },
+            const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _zoomBy(1.25),
+            const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _zoomBy(0.8),
+            const SingleActivator(LogicalKeyboardKey.digit0, control: true): _resetZoom,
+          };
 
     return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => _stepMarker(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => _stepMarker(1),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true): () {
-          if (hasPrevPage) _loadPage(widget.projectImages[pageIdx - 1]);
-        },
-        const SingleActivator(LogicalKeyboardKey.arrowRight, control: true): () {
-          if (hasNextPage) _loadPage(widget.projectImages[pageIdx + 1]);
-        },
-        const SingleActivator(LogicalKeyboardKey.equal, control: true): () => _zoomBy(1.25),
-        const SingleActivator(LogicalKeyboardKey.minus, control: true): () => _zoomBy(0.8),
-        const SingleActivator(LogicalKeyboardKey.digit0, control: true): _resetZoom,
-      },
+      bindings: shortcutBindings,
       child: Focus(
         autofocus: true,
         onKeyEvent: _handleEditorTabKey,
@@ -1032,6 +1092,13 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                               },
                               icon: const Icon(Icons.auto_awesome_rounded, size: 19),
                             ),
+                          IconButton(
+                            key: const Key('editor_shortcuts_btn'),
+                            visualDensity: VisualDensity.compact,
+                            tooltip: isZh ? '快捷键设置' : 'Keyboard Shortcuts',
+                            onPressed: () => EditorShortcutsDialog.show(context),
+                            icon: const Icon(Icons.keyboard_alt_outlined, size: 19),
+                          ),
                         ],
                       ),
                     ),
@@ -1060,7 +1127,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                           children: [
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              tooltip: isZh ? '上一页 (Ctrl+←)' : 'Prev Page (Ctrl+Left)',
+                              tooltip:
+                                  '${isZh ? '上一页' : 'Prev Page'} (${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.prevPage).displayLabel})',
                               onPressed: hasPrevPage
                                   ? () => _loadPage(widget.projectImages[pageIdx - 1])
                                   : null,
@@ -1079,7 +1147,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                             ),
                             IconButton(
                               visualDensity: VisualDensity.compact,
-                              tooltip: isZh ? '下一页 (Ctrl+→)' : 'Next Page (Ctrl+Right)',
+                              tooltip:
+                                  '${isZh ? '下一页' : 'Next Page'} (${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextPage).displayLabel})',
                               onPressed: hasNextPage
                                   ? () => _loadPage(widget.projectImages[pageIdx + 1])
                                   : null,
@@ -1155,8 +1224,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                                 Expanded(
                                   child: Text(
                                     isZh
-                                        ? '左键框内 · 右键框外 · Tab切'
-                                        : 'L:+In · R:+Out · Tab',
+                                        ? '左+内 · 右+外 · 右删 · ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextMarker).displayLabel}'
+                                        : 'L:+In · R:+Out · R-Del · ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextMarker).displayLabel}',
                                     textAlign: TextAlign.right,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
@@ -1208,8 +1277,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                         SizedBox(
                           height: _desktopBottomEditorHeight,
                           child: _activeTab == _WorkbenchTab.proofread
-                              ? _buildProofreadPane(tokens, isZh, isAdmin)
-                              : _buildTranslatePane(tokens, isZh, isAdmin),
+                              ? _buildProofreadPane(tokens, isZh, isAdmin, isDesktopLayout: true)
+                              : _buildTranslatePane(tokens, isZh, isAdmin, isDesktopLayout: true),
                         ),
                       ],
                     ],
@@ -1321,6 +1390,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
         widget.project.isWorking && widget.project.can(MoeflowPermissions.addLabel, isSiteAdmin: isAdmin);
     final canMoveLabel =
         widget.project.isWorking && widget.project.can(MoeflowPermissions.moveLabel, isSiteAdmin: isAdmin);
+    final canDeleteLabel =
+        widget.project.isWorking && widget.project.can(MoeflowPermissions.deleteLabel, isSiteAdmin: isAdmin);
 
     return Container(
       color: darkStudioBackground ? const Color(0xFF202124) : tokens.canvas,
@@ -1413,6 +1484,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                                 topLeft: topLeft,
                                 tokens: tokens,
                                 canMoveLabel: canMoveLabel,
+                                canDeleteLabel: canDeleteLabel,
                                 isDesktopCanvas: isDesktopCanvas,
                               ),
                           ],
@@ -1540,6 +1612,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     required Offset topLeft,
     required MoeflowThemeTokens tokens,
     required bool canMoveLabel,
+    required bool canDeleteLabel,
     required bool isDesktopCanvas,
   }) {
     final isSelected = marker.id == _selectedSourceId;
@@ -1603,6 +1676,9 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
               behavior: HitTestBehavior.opaque,
               dragStartBehavior: DragStartBehavior.down,
               onTap: () => _selectSource(marker),
+              onSecondaryTapUp: (isDesktopCanvas && !marker.isAuthor && canDeleteLabel)
+                  ? (_) => _deleteMarker(marker)
+                  : null,
               onPanStart: draggable
                   ? (details) {
                       final stackBox =
@@ -1851,29 +1927,182 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     );
   }
 
-  Widget _buildQuickPunctuationBar(MoeflowThemeTokens tokens) {
-    return SizedBox(
-      height: 36,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: _quickPunctuations.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 6),
-        itemBuilder: (_, idx) {
-          final p = _quickPunctuations[idx];
-          return OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              minimumSize: const Size(38, 34),
-            ),
-            onPressed: () => _insertQuickSymbol(p.$2, p.$3),
-            child: Text(p.$1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-          );
-        },
-      ),
+  void _scrollQuickPunctBy(double delta) {
+    if (!_quickPunctScrollCtrl.hasClients) return;
+    final pos = _quickPunctScrollCtrl.position;
+    final target = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+    _quickPunctScrollCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
     );
   }
 
-  Widget _buildTranslatePane(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+  Widget _buildQuickPunctuationBar(
+    MoeflowThemeTokens tokens, {
+    bool isDesktopLayout = false,
+  }) {
+    if (!isDesktopLayout) {
+      return SizedBox(
+        height: 36,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: _quickPunctuations.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          itemBuilder: (_, idx) {
+            final p = _quickPunctuations[idx];
+            return OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                minimumSize: const Size(38, 34),
+              ),
+              onPressed: () => _insertQuickSymbol(p.$2, p.$3),
+              child: Text(p.$1, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            );
+          },
+        ),
+      );
+    }
+
+    final ctrl = MoeflowScope.of(context);
+    final isZh = ctrl.isZh;
+    final visible = ctrl.showQuickPunctuation;
+
+    if (!visible) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: const Key('pc_toggle_quick_punct_btn'),
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          onPressed: () => ctrl.setShowQuickPunctuation(true),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+          label: Text(
+            isZh ? '展开快捷标点' : 'Show Punctuation Bar',
+            style: const TextStyle(fontSize: 11.5),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              isZh ? '快捷标点（滚轮/拖拽/按钮滑动）' : 'Punctuation (wheel / drag / arrows)',
+              style: TextStyle(color: tokens.textMuted, fontSize: 11),
+            ),
+            const Spacer(),
+            TextButton.icon(
+              key: const Key('pc_toggle_quick_punct_btn'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => ctrl.setShowQuickPunctuation(false),
+              icon: const Icon(Icons.keyboard_hide_outlined, size: 14),
+              label: Text(
+                isZh ? '隐藏' : 'Hide',
+                style: const TextStyle(fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        SizedBox(
+          height: 42,
+          child: Row(
+            children: [
+              IconButton(
+                key: const Key('pc_quick_punct_prev_btn'),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 32),
+                tooltip: isZh ? '向左滑动标点栏' : 'Scroll left',
+                onPressed: () => _scrollQuickPunctBy(-160),
+                icon: const Icon(Icons.chevron_left_rounded, size: 18),
+              ),
+              Expanded(
+                child: Listener(
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent && _quickPunctScrollCtrl.hasClients) {
+                      final delta = event.scrollDelta.dy != 0
+                          ? event.scrollDelta.dy
+                          : event.scrollDelta.dx;
+                      final pos = _quickPunctScrollCtrl.position;
+                      final next = (pos.pixels + delta).clamp(0.0, pos.maxScrollExtent);
+                      _quickPunctScrollCtrl.jumpTo(next);
+                    }
+                  },
+                  child: ScrollConfiguration(
+                    behavior: ScrollConfiguration.of(context).copyWith(
+                      dragDevices: const {
+                        PointerDeviceKind.touch,
+                        PointerDeviceKind.mouse,
+                        PointerDeviceKind.trackpad,
+                        PointerDeviceKind.stylus,
+                      },
+                    ),
+                    child: Scrollbar(
+                      controller: _quickPunctScrollCtrl,
+                      thumbVisibility: true,
+                      child: ListView.separated(
+                        key: const Key('pc_quick_punct_listview'),
+                        controller: _quickPunctScrollCtrl,
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.only(bottom: 7),
+                        itemCount: _quickPunctuations.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 6),
+                        itemBuilder: (_, idx) {
+                          final p = _quickPunctuations[idx];
+                          return OutlinedButton(
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(38, 32),
+                            ),
+                            onPressed: () => _insertQuickSymbol(p.$2, p.$3),
+                            child: Text(
+                              p.$1,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              IconButton(
+                key: const Key('pc_quick_punct_next_btn'),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 26, minHeight: 32),
+                tooltip: isZh ? '向右滑动标点栏' : 'Scroll right',
+                onPressed: () => _scrollQuickPunctBy(160),
+                icon: const Icon(Icons.chevron_right_rounded, size: 18),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTranslatePane(
+    MoeflowThemeTokens tokens,
+    bool isZh,
+    bool isAdmin, {
+    bool isDesktopLayout = false,
+  }) {
     final src = _selectedSource;
     if (src == null) {
       return Center(
@@ -1967,8 +2196,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
 
           // Quick Punctuation Bar
           if (canEditTra) ...[
-            _buildQuickPunctuationBar(tokens),
-            const SizedBox(height: 10),
+            _buildQuickPunctuationBar(tokens, isDesktopLayout: isDesktopLayout),
+            const SizedBox(height: 8),
           ],
 
           // My Translation Input
@@ -2019,7 +2248,12 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     );
   }
 
-  Widget _buildProofreadPane(MoeflowThemeTokens tokens, bool isZh, bool isAdmin) {
+  Widget _buildProofreadPane(
+    MoeflowThemeTokens tokens,
+    bool isZh,
+    bool isAdmin, {
+    bool isDesktopLayout = false,
+  }) {
     final canProofread = widget.project.isWorking &&
         (widget.project.can(MoeflowPermissions.proofreadTra, isSiteAdmin: isAdmin) ||
             widget.project.can(MoeflowPermissions.checkTra, isSiteAdmin: isAdmin));
@@ -2055,8 +2289,8 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
             )
           else ...[
             if (canProofread) ...[
-              _buildQuickPunctuationBar(tokens),
-              const SizedBox(height: 10),
+              _buildQuickPunctuationBar(tokens, isDesktopLayout: isDesktopLayout),
+              const SizedBox(height: 8),
             ],
             TextField(
               controller: _proofreadCtrl,

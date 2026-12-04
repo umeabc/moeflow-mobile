@@ -1,10 +1,15 @@
+import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/desktop/desktop_tray_service.dart';
+import '../../core/models/editor_shortcuts.dart';
 import '../../core/models/moeflow_models.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../core/update/app_update_service.dart';
+import '../../shared/widgets/editor_shortcuts_dialog.dart';
+import '../../shared/widgets/moeflow_avatar.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
 import '../../shared/widgets/theme_picker_sheet.dart';
 import '../admin/admin_console_screen.dart';
@@ -19,8 +24,94 @@ class NoticesAndMeTab extends StatefulWidget {
 class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
   final AppUpdateService _updateService = AppUpdateService();
   bool _checkingUpdate = false;
+  bool _uploadingAvatar = false;
   AppUpdateCheckResult? _updateResult;
   String? _updateError;
+
+  Future<void> _pickAndUploadAvatar(MoeflowAppController ctrl) async {
+    final user = ctrl.currentUser;
+    if (user == null || _uploadingAvatar) return;
+    final isZh = ctrl.isZh;
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 1024,
+      imageQuality: 88,
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() => _uploadingAvatar = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      await ctrl.api.uploadAvatar(
+        type: 'user',
+        id: user.id,
+        bytes: bytes,
+        filename: picked.name,
+      );
+      await ctrl.refreshCurrentUser();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(isZh ? '头像已更新' : 'Avatar updated')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    } finally {
+      if (mounted) setState(() => _uploadingAvatar = false);
+    }
+  }
+
+  Future<void> _createDesktopShortcut(MoeflowAppController ctrl) async {
+    final isZh = ctrl.isZh;
+    try {
+      final path = await DesktopTrayService.instance.createDesktopShortcut();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isZh ? '桌面快捷方式已创建：$path' : 'Desktop shortcut created: $path',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.toString())),
+      );
+    }
+  }
+
+  Future<void> _showCloseBehaviorDialog(MoeflowAppController ctrl) async {
+    final isZh = ctrl.isZh;
+    final tokens = MoeflowThemeTokens.of(context);
+    final picked = await showDialog<DesktopCloseBehavior>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(isZh ? '关闭 PC 窗口时' : 'When Closing Window'),
+        children: [
+          for (final behavior in DesktopCloseBehavior.values)
+            ListTile(
+              leading: Icon(
+                ctrl.desktopCloseBehavior == behavior
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+                color: ctrl.desktopCloseBehavior == behavior
+                    ? tokens.primaryAccent
+                    : tokens.textSecondary,
+              ),
+              title: Text(behavior.label(isZh)),
+              onTap: () => Navigator.of(ctx).pop(behavior),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) {
+      await ctrl.setDesktopCloseBehavior(picked);
+    }
+  }
 
   Future<void> _openExternalUrl(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
@@ -261,6 +352,9 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
     final isZh = ctrl.isZh;
     final unreadIds = ctrl.notices.where((n) => !n.read).map((n) => n.id).toList();
     final isSiteAdmin = user?.admin == true;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
+    final resolvedAvatarUrl = ctrl.api.resolveUrl(user?.avatar);
 
     String updateSubtitle() {
       if (_checkingUpdate) {
@@ -309,18 +403,61 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
             padding: const EdgeInsets.all(18),
             child: Row(
               children: [
-                CircleAvatar(
-                  radius: 28,
-                  backgroundColor: tokens.componentSelected,
-                  child: Text(
-                    (user?.name.isNotEmpty == true ? user!.name.characters.first : 'M')
-                        .toUpperCase(),
-                    style: TextStyle(
-                      color: tokens.primaryAccent,
-                      fontSize: 22,
-                      fontWeight: FontWeight.w800,
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    InkWell(
+                      key: const Key('account_avatar_btn'),
+                      onTap: isWideLandscape ? () => _pickAndUploadAvatar(ctrl) : null,
+                      borderRadius: BorderRadius.circular(32),
+                      child: MoeflowAvatar(
+                        key: const Key('account_profile_avatar'),
+                        name: user?.name ?? 'M',
+                        resolvedAvatarUrl: resolvedAvatarUrl,
+                        radius: 28,
+                        fontSize: 22,
+                      ),
                     ),
-                  ),
+                    if (_uploadingAvatar)
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Center(
+                            child: SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          ),
+                        ),
+                      )
+                    else if (isWideLandscape)
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: InkWell(
+                          onTap: () => _pickAndUploadAvatar(ctrl),
+                          borderRadius: BorderRadius.circular(12),
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: tokens.primaryAccent,
+                              shape: BoxShape.circle,
+                              border: Border.all(color: tokens.surface, width: 1.6),
+                            ),
+                            child: const Icon(
+                              Icons.camera_alt_outlined,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -369,6 +506,14 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
                     ],
                   ),
                 ),
+                if (isWideLandscape)
+                  OutlinedButton.icon(
+                    key: const Key('account_change_avatar_btn'),
+                    onPressed: _uploadingAvatar ? null : () => _pickAndUploadAvatar(ctrl),
+                    icon: const Icon(Icons.photo_camera_outlined, size: 16),
+                    label: Text(isZh ? '更换头像' : 'Avatar'),
+                  ),
+                if (isWideLandscape) const SizedBox(width: 6),
                 IconButton(
                   onPressed: () => _showEditProfileDialog(context, ctrl),
                   icon: const Icon(Icons.edit_outlined),
@@ -485,6 +630,43 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
                     onLocaleChanged: ctrl.setLocaleCode,
                   ),
                 ),
+                if (isWideLandscape) ...[
+                  Divider(height: 1, color: tokens.border),
+                  ListTile(
+                    key: const Key('open_shortcut_settings_tile'),
+                    leading: Icon(Icons.keyboard_alt_outlined, color: tokens.primaryAccent),
+                    title: Text(isZh ? 'PC 编辑器快捷键设置' : 'PC Editor Keyboard Shortcuts'),
+                    subtitle: Text(
+                      isZh
+                          ? '切换标号：${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextMarker).displayLabel} / ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.prevMarker).displayLabel} · 翻页：${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.prevPage).displayLabel} / ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextPage).displayLabel}'
+                          : 'Markers: ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextMarker).displayLabel} / ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.prevMarker).displayLabel} · Pages: ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.prevPage).displayLabel} / ${ctrl.editorShortcuts.bindingFor(EditorShortcutAction.nextPage).displayLabel}',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => EditorShortcutsDialog.show(context),
+                  ),
+                  Divider(height: 1, color: tokens.border),
+                  ListTile(
+                    key: const Key('desktop_close_behavior_tile'),
+                    leading: Icon(Icons.close_fullscreen_rounded, color: tokens.primaryAccent),
+                    title: Text(isZh ? '关闭窗口与托盘行为' : 'Close & System Tray Behavior'),
+                    subtitle: Text(ctrl.desktopCloseBehavior.label(isZh)),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _showCloseBehaviorDialog(ctrl),
+                  ),
+                  Divider(height: 1, color: tokens.border),
+                  ListTile(
+                    key: const Key('create_desktop_shortcut_tile'),
+                    leading: Icon(Icons.add_to_home_screen_outlined, color: tokens.primaryAccent),
+                    title: Text(isZh ? '创建桌面快捷方式' : 'Create Desktop Shortcut'),
+                    subtitle: Text(
+                      isZh
+                          ? '在系统桌面创建 MoeFlow 启动快捷方式（便携版推荐）'
+                          : 'Create a MoeFlow launcher shortcut on Desktop',
+                    ),
+                    trailing: const Icon(Icons.shortcut_rounded, size: 19),
+                    onTap: () => _createDesktopShortcut(ctrl),
+                  ),
+                ],
                 Divider(height: 1, color: tokens.border),
                 if (ctrl.isIrohaMod) ...[
                   ListTile(

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'core/desktop/desktop_tray_service.dart';
+import 'core/models/editor_shortcuts.dart';
 import 'core/state/app_controller.dart';
 import 'core/theme/moeflow_theme.dart';
 import 'features/auth/server_and_login_screen.dart';
@@ -20,7 +22,10 @@ class MoeflowMobileApp extends StatelessWidget {
       child: AnimatedBuilder(
         animation: controller,
         builder: (context, _) {
+          final trayBinding =
+              controller.editorShortcuts.bindingFor(EditorShortcutAction.minimizeToTray);
           return MaterialApp(
+            navigatorKey: DesktopTrayService.instance.navigatorKey,
             title: controller.strings.siteName,
             debugShowCheckedModeBanner: false,
             locale: controller.flutterLocale,
@@ -38,6 +43,22 @@ class MoeflowMobileApp extends StatelessWidget {
               palette: controller.palette,
               brightness: Brightness.dark,
             ),
+            builder: (context, child) {
+              if (child == null) return const SizedBox.shrink();
+              final size = MediaQuery.sizeOf(context);
+              final isWideLandscape = size.width >= 760 && size.width > size.height;
+              if (!isWideLandscape || trayBinding.isTabKey) {
+                return child;
+              }
+              return CallbackShortcuts(
+                bindings: <ShortcutActivator, VoidCallback>{
+                  trayBinding.toSingleActivator(): () {
+                    DesktopTrayService.instance.minimizeToTray();
+                  },
+                },
+                child: child,
+              );
+            },
             home: controller.isInitializing
                 ? Scaffold(
                     body: Center(

@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/gestures.dart';
@@ -7,7 +9,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:moeflow_mobile/app.dart';
+import 'package:moeflow_mobile/core/desktop/desktop_tray_service.dart';
+import 'package:moeflow_mobile/core/models/editor_shortcuts.dart';
 import 'package:moeflow_mobile/core/models/moeflow_models.dart';
+import 'package:moeflow_mobile/core/network/http_proxy_config.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_client.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_exception.dart';
 import 'package:moeflow_mobile/core/network/server_url_normalizer.dart';
@@ -16,6 +21,7 @@ import 'package:moeflow_mobile/core/theme/moeflow_palette.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_theme.dart';
 import 'package:moeflow_mobile/core/update/app_update_service.dart';
 import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
+import 'package:moeflow_mobile/shared/widgets/moeflow_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> _pumpAsyncCycles(WidgetTester tester, {int cycles = 4}) async {
@@ -32,14 +38,19 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
     this.isAdminUser = false,
     this.originalMoeflow = false,
     this.sourceCount = 1,
+    this.secondSourceEmpty = false,
+    this.userAvatar,
   });
 
   final bool isAdminUser;
   final bool originalMoeflow;
   final int sourceCount;
+  final bool secondSourceEmpty;
+  final String? userAvatar;
   int requestCount = 0;
   final List<Map<String, dynamic>> markerMoveEdits = [];
   final List<Map<String, dynamic>> createdSources = [];
+  final List<String> deletedSourceIds = [];
 
   @override
   void close({bool force = false}) {}
@@ -153,8 +164,15 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
         'id': 'u_1',
         'name': 'AtelierTester',
         'signature': 'Kivotos Translator',
+        'avatar': userAvatar,
+        'has_avatar': userAvatar != null && userAvatar!.isNotEmpty,
         'admin': isAdminUser,
         'locale': {'id': 'auto'},
+      };
+    } else if (path.endsWith('/v1/avatar') && options.method == 'PUT') {
+      payload = {
+        'message': '修改成功',
+        'avatar': 'http://172.29.133.24/storage/user-avatars/uploaded.jpg',
       };
     } else if (path.endsWith('/v1/user/notices')) {
       payload = <dynamic>[];
@@ -262,19 +280,24 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
             'rank': 2,
             'position_type': 2,
             'kind': 'text',
-            'content': 'おはようございます！',
-            'my_translation': {
-              'id': 'tr_2',
-              'target_id': 'tgt_1',
-              'user_id': 'u_1',
-              'content': '第二条译文',
-              'proofread_content': '',
-              'selected': true,
-              'checked': false,
-            },
+            'content': secondSourceEmpty ? '' : 'おはようございます！',
+            'my_translation': secondSourceEmpty
+                ? null
+                : {
+                    'id': 'tr_2',
+                    'target_id': 'tgt_1',
+                    'user_id': 'u_1',
+                    'content': '第二条译文',
+                    'proofread_content': '',
+                    'selected': true,
+                    'checked': false,
+                  },
             'translations': <dynamic>[],
           },
       ];
+    } else if (path.contains('/v1/sources/') && options.method == 'DELETE') {
+      deletedSourceIds.add(path.split('/').last);
+      payload = {'message': 'deleted'};
     } else if (path.endsWith('/v1/sources/s_1') && options.method == 'PUT') {
       if (options.data is Map) {
         markerMoveEdits.add(Map<String, dynamic>.from(options.data as Map));
@@ -315,6 +338,14 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  setUpAll(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'),
+      (call) async => Directory.systemTemp.path,
+    );
+  });
+
   group('Palette & Theme Token Verification (iroha16-fix17)', () {
     test('normalizes 4 supported palettes and falls back removed miku/resort-anthem to default', () {
       expect(MoeflowPaletteId.fromStorageKey('default'), MoeflowPaletteId.classicPink);
@@ -845,6 +876,315 @@ void main() {
       await tester.tapAt(mobileCanvasCenter + const Offset(-40, -60));
       await _pumpAsyncCycles(tester, cycles: 2);
       expect(adapter.createdSources, hasLength(2));
+    });
+
+    test('parses HTTP proxy config and serializes custom editor shortcuts cleanly', () {
+      expect(HttpProxyConfig.parse('').isEnabled, isFalse);
+
+      final bare = HttpProxyConfig.parse('127.0.0.1:7890');
+      expect(bare.isEnabled, isTrue);
+      expect(bare.rawUrl, 'http://127.0.0.1:7890');
+      expect(bare.findProxyDirective, 'PROXY 127.0.0.1:7890');
+
+      final authed = HttpProxyConfig.parse('http://user:pass@10.0.0.2:8080');
+      expect(authed.hasCredentials, isTrue);
+      expect(authed.username, 'user');
+      expect(authed.password, 'pass');
+      expect(authed.port, 8080);
+
+      expect(() => HttpProxyConfig.parse('not-a-proxy'), throwsFormatException);
+
+      final updated = EditorShortcutsConfig.defaults.copyWithBinding(
+        EditorShortcutAction.nextMarker,
+        EditorShortcutBinding(keyId: LogicalKeyboardKey.f2.keyId),
+      );
+      final roundTrip = EditorShortcutsConfig.decodeJson(updated.encodeJson());
+      expect(
+        roundTrip.bindingFor(EditorShortcutAction.nextMarker).displayLabel,
+        'F2',
+      );
+      expect(
+        roundTrip.bindingFor(EditorShortcutAction.prevMarker).displayLabel,
+        'Shift+Tab',
+      );
+      expect(
+        roundTrip.bindingFor(EditorShortcutAction.minimizeToTray).displayLabel,
+        'Ctrl+Shift+M',
+      );
+    });
+
+    testWidgets(
+        'PC Server page configures HTTP proxy while mobile portrait keeps server UI unchanged',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = _FakeMoeflowAdapter();
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.empty,
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+      addTearDown(() async => controller.setHttpProxy(''));
+
+      await tester.pumpWidget(MoeflowMobileApp(controller: controller));
+      await tester.pump();
+
+      expect(find.byKey(const Key('server_proxy_section')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('server_proxy_toggle_btn')));
+      await tester.pump();
+
+      await tester.enterText(
+        find.byKey(const Key('server_proxy_input')),
+        '127.0.0.1:7890',
+      );
+      await tester.tap(find.byKey(const Key('server_proxy_apply_btn')));
+      await _pumpAsyncCycles(tester, cycles: 2);
+
+      expect(controller.httpProxy.isEnabled, isTrue);
+      expect(controller.httpProxyRaw, 'http://127.0.0.1:7890');
+      expect(prefs.getString('moeflow.http_proxy'), 'http://127.0.0.1:7890');
+
+      // Mobile viewport preserves clean server card without desktop proxy panel
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pump();
+      expect(find.byKey(const Key('server_proxy_section')), findsNothing);
+    });
+
+    testWidgets(
+        'Account page displays user avatar, PC shortcut settings, tray/close options, and desktop close dialog',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = _FakeMoeflowAdapter(
+          userAvatar: '/storage/user-avatars/u_1.jpg',
+        );
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final uploadedUrl = await tester.runAsync(
+        () => api.uploadAvatar(
+          type: 'user',
+          id: 'u_1',
+          bytes: Uint8List.fromList([1, 2, 3, 4]),
+          filename: 'avatar.jpg',
+        ),
+      );
+      expect(uploadedUrl, 'http://172.29.133.24/storage/user-avatars/uploaded.jpg');
+
+      await tester.pumpWidget(MoeflowMobileApp(controller: controller));
+      await _pumpAsyncCycles(tester);
+
+      await tester.tap(find.text('我的'));
+      await _pumpAsyncCycles(tester, cycles: 2);
+
+      final avatarWidget = tester.widget<MoeflowAvatar>(
+        find.byKey(const Key('account_profile_avatar')),
+      );
+      expect(
+        avatarWidget.resolvedAvatarUrl,
+        'http://172.29.133.24/storage/user-avatars/u_1.jpg',
+      );
+      expect(find.byType(CachedNetworkImage), findsWidgets);
+      expect(find.byKey(const Key('account_change_avatar_btn')), findsOneWidget);
+      expect(find.byKey(const Key('open_shortcut_settings_tile')), findsOneWidget);
+      expect(find.byKey(const Key('desktop_close_behavior_tile')), findsOneWidget);
+      expect(find.byKey(const Key('create_desktop_shortcut_tile')), findsOneWidget);
+
+      // Open PC Shortcut Settings Dialog and customize Next Marker shortcut to F2
+      await tester.tap(find.byKey(const Key('open_shortcut_settings_tile')));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(find.text('Tab'), findsOneWidget);
+      expect(find.text('Shift+Tab'), findsOneWidget);
+      expect(find.text('Ctrl+←'), findsOneWidget);
+      expect(find.text('Ctrl+→'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('edit_shortcut_next_marker')));
+      await _pumpAsyncCycles(tester, cycles: 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      await tester.tap(find.byKey(const Key('shortcut_capture_confirm_btn')));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(
+        controller.editorShortcuts.bindingFor(EditorShortcutAction.nextMarker).displayLabel,
+        'F2',
+      );
+      await tester.tap(find.text('完成'));
+      await _pumpAsyncCycles(tester, cycles: 1);
+
+      // Verify desktop close confirmation dialog asks for minimize to tray vs close + remember
+      late Future<({DesktopCloseAction action, bool remember})> promptFuture;
+      final accountContext = tester.element(find.byKey(const Key('desktop_close_behavior_tile')));
+      promptFuture = showDesktopClosePromptDialog(accountContext, isZh: true);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(find.byKey(const Key('desktop_close_prompt_dialog')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('close_prompt_remember_checkbox')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('close_prompt_tray_btn')));
+      await _pumpAsyncCycles(tester, cycles: 1);
+      final choice = await promptFuture;
+      expect(choice.action, DesktopCloseAction.minimizeToTray);
+      expect(choice.remember, isTrue);
+
+      // Mobile layout hides PC-only shortcut & tray tiles while still showing user avatar
+      tester.view.physicalSize = const Size(390, 844);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(find.byKey(const Key('open_shortcut_settings_tile')), findsNothing);
+      expect(find.byKey(const Key('desktop_close_behavior_tile')), findsNothing);
+      expect(find.byKey(const Key('account_profile_avatar')), findsOneWidget);
+
+      // Flush flutter_cache_manager's 10s cleanup timer cleanly before test teardown
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 11));
+    });
+
+    testWidgets(
+        'PC MangaEditorScreen deletes marker on right-click (confirm when non-empty, instant when empty) and slides/hides punctuation bar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter(sourceCount: 2, secondSourceEmpty: true);
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final project = MoeflowProject.fromJson({
+        'id': 'p_1',
+        'name': 'PC Editor v1.0.5 Test',
+        'status': 0,
+        'with_proofread': true,
+        'role': {
+          'id': 'r_1',
+          'name': '管理员',
+          'level': 400,
+          'system': true,
+          'system_code': 'admin',
+          'permissions': [
+            {'id': 1080, 'name': '添加标号'},
+            {'id': 1090, 'name': '移动标号'},
+            {'id': 1100, 'name': '删除标号'},
+            {'id': 1110, 'name': '添加翻译'},
+          ],
+        },
+      });
+      final target = MoeflowTarget.fromJson({
+        'id': 'tgt_1',
+        'language': {
+          'id': 'lang_zh',
+          'code': 'zh-CN',
+          'en_name': 'Simplified Chinese',
+          'lo_name': '简体中文',
+          'i18n_name': '简体中文',
+        },
+      });
+      final file = MoeflowFile.fromJson({'id': 'f_1', 'name': '001.png', 'type': 2, 'url': ''});
+
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            locale: controller.flutterLocale,
+            supportedLocales: const [
+              Locale('zh', 'CN'),
+              Locale('en', 'US'),
+            ],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: MangaEditorScreen(
+              project: project,
+              target: target,
+              initialFile: file,
+              projectImages: [file],
+            ),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester);
+
+      // Quick punctuation bar slides smoothly on PC (buttons & mouse drag) and can be hidden/shown
+      final punctList = find.byKey(const Key('pc_quick_punct_listview'));
+      expect(punctList, findsOneWidget);
+      final punctCtrl = tester.widget<ListView>(punctList).controller!;
+      expect(punctCtrl.position.maxScrollExtent, greaterThan(0));
+      final scrollPosBefore = punctCtrl.offset;
+      await tester.tap(find.byKey(const Key('pc_quick_punct_next_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(punctCtrl.offset, greaterThan(scrollPosBefore));
+
+      // Mouse drag should also slide the PC quick punctuation bar
+      final beforeDrag = punctCtrl.offset;
+      await tester.drag(punctList, const Offset(-80, 0));
+      await tester.pump();
+      expect(punctCtrl.offset, greaterThan(beforeDrag));
+
+      await tester.tap(find.byKey(const Key('pc_toggle_quick_punct_btn')));
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(controller.showQuickPunctuation, isFalse);
+      expect(find.byKey(const Key('pc_quick_punct_listview')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('pc_toggle_quick_punct_btn')));
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(controller.showQuickPunctuation, isTrue);
+      expect(find.byKey(const Key('pc_quick_punct_listview')), findsOneWidget);
+
+      // Right-click empty marker #2 deletes immediately with NO dialog
+      final marker2Pos = tester.getCenter(find.text('2').first);
+      await tester.tapAt(marker2Pos, buttons: kSecondaryMouseButton);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(find.text('删除标号？'), findsNothing);
+      expect(adapter.deletedSourceIds, ['s_2']);
+
+      // Right-click marker #1 (has translation context) asks confirm dialog before deleting
+      final marker1Pos = tester.getCenter(find.text('1').first);
+      await tester.tapAt(marker1Pos, buttons: kSecondaryMouseButton);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(find.text('删除标号？'), findsOneWidget);
+      await tester.tap(find.text('删除'));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(adapter.deletedSourceIds, ['s_2', 's_1']);
     });
   });
 }

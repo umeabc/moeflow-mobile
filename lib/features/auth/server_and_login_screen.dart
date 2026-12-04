@@ -20,6 +20,7 @@ class ServerAndLoginScreen extends StatefulWidget {
 
 class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   late final TextEditingController _serverUrlCtrl;
+  final TextEditingController _proxyCtrl = TextEditingController();
   final TextEditingController _emailCtrl = TextEditingController();
   final TextEditingController _usernameCtrl = TextEditingController();
   final TextEditingController _passwordCtrl = TextEditingController();
@@ -27,6 +28,7 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   final TextEditingController _inviteCodeCtrl = TextEditingController();
   final TextEditingController _emailVCodeCtrl = TextEditingController();
 
+  bool _showProxyEditor = false;
   bool _isRegisterTab = false;
   bool _obscurePassword = true;
   bool _probingServer = false;
@@ -49,6 +51,10 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
       if (!mounted) return;
       final ctrl = MoeflowScope.read(context);
       _serverUrlCtrl.text = ctrl.serverConfig.origin;
+      _proxyCtrl.text = ctrl.httpProxyRaw;
+      if (ctrl.httpProxy.isEnabled) {
+        setState(() => _showProxyEditor = true);
+      }
     });
   }
 
@@ -56,6 +62,7 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   void dispose() {
     _emailCooldownTimer?.cancel();
     _serverUrlCtrl.dispose();
+    _proxyCtrl.dispose();
     _emailCtrl.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
@@ -72,6 +79,39 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
       return base64Decode(dataUrl.substring(commaIdx + 1));
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<bool> _applyProxyFromInput({bool showFeedback = false}) async {
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+    try {
+      await ctrl.setHttpProxy(_proxyCtrl.text);
+      if (!mounted) return false;
+      _proxyCtrl.text = ctrl.httpProxyRaw;
+      setState(() => _errorBanner = null);
+      if (showFeedback) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              ctrl.httpProxy.isEnabled
+                  ? (isZh
+                      ? '已启用 HTTP 代理：${ctrl.httpProxy.rawUrl}'
+                      : 'HTTP proxy enabled: ${ctrl.httpProxy.rawUrl}')
+                  : (isZh ? '已清除代理（恢复直连）' : 'HTTP proxy cleared (direct mode)'),
+            ),
+          ),
+        );
+      }
+      return true;
+    } on FormatException catch (e) {
+      if (!mounted) return false;
+      setState(() => _errorBanner = e.message);
+      return false;
+    } catch (e) {
+      if (!mounted) return false;
+      setState(() => _errorBanner = e.toString());
+      return false;
     }
   }
 
@@ -133,7 +173,10 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
       _serverProbeSuccess = null;
     });
     try {
-      final ctrl = MoeflowScope.read(context);
+      if (_proxyCtrl.text.trim() != ctrl.httpProxyRaw) {
+        final proxyOk = await _applyProxyFromInput();
+        if (!proxyOk || !mounted) return;
+      }
       final info = await ctrl.connectToServer(raw);
       if (!mounted) return;
       setState(() {
@@ -223,6 +266,10 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     });
 
     try {
+      if (_proxyCtrl.text.trim() != ctrl.httpProxyRaw) {
+        final proxyOk = await _applyProxyFromInput();
+        if (!proxyOk || !mounted) return;
+      }
       // Ensure a server URL is provided and matches the input field before auth
       final typedServer = _serverUrlCtrl.text.trim();
       if (typedServer.isEmpty && !ctrl.serverConfig.isConfigured) {
@@ -296,6 +343,8 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     final tokens = MoeflowThemeTokens.of(context);
     final strings = ctrl.strings;
     final isZh = ctrl.isZh;
+    final screenSize = MediaQuery.sizeOf(context);
+    final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
 
     return MoeflowHaloScaffold(
       scrollable: true,
@@ -432,6 +481,122 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                                 deleteButtonTooltipMessage: isZh ? '移除已保存地址' : 'Remove saved URL',
                               ),
                           ],
+                        ),
+                      ],
+                      if (isWideLandscape) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const Key('server_proxy_section'),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: tokens.elevated,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: ctrl.httpProxy.isEnabled ? tokens.focusRing : tokens.border,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              InkWell(
+                                key: const Key('server_proxy_toggle_btn'),
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () =>
+                                    setState(() => _showProxyEditor = !_showProxyEditor),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.alt_route_rounded,
+                                      size: 16,
+                                      color: ctrl.httpProxy.isEnabled
+                                          ? tokens.primaryAccent
+                                          : tokens.textSecondary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      isZh ? 'HTTP 代理设置' : 'HTTP Proxy',
+                                      style: TextStyle(
+                                        color: tokens.textPrimary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        ctrl.httpProxy.isEnabled
+                                            ? ctrl.httpProxy.rawUrl
+                                            : (isZh ? '直连（未配置）' : 'Direct (None)'),
+                                        textAlign: TextAlign.right,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: ctrl.httpProxy.isEnabled
+                                              ? tokens.primaryAccent
+                                              : tokens.textMuted,
+                                          fontSize: 11.5,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Icon(
+                                      _showProxyEditor
+                                          ? Icons.expand_less_rounded
+                                          : Icons.expand_more_rounded,
+                                      size: 18,
+                                      color: tokens.textSecondary,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (_showProxyEditor) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        key: const Key('server_proxy_input'),
+                                        controller: _proxyCtrl,
+                                        autocorrect: false,
+                                        decoration: InputDecoration(
+                                          hintText: 'http://127.0.0.1:7890',
+                                          prefixIcon: const Icon(
+                                            Icons.vpn_lock_outlined,
+                                            size: 18,
+                                          ),
+                                          isDense: true,
+                                          labelText: isZh ? '代理地址' : 'Proxy URL',
+                                        ),
+                                        onSubmitted: (_) =>
+                                            _applyProxyFromInput(showFeedback: true),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    FilledButton.tonal(
+                                      key: const Key('server_proxy_apply_btn'),
+                                      onPressed: () =>
+                                          _applyProxyFromInput(showFeedback: true),
+                                      child: Text(isZh ? '应用' : 'Apply'),
+                                    ),
+                                    if (_proxyCtrl.text.trim().isNotEmpty ||
+                                        ctrl.httpProxy.isEnabled) ...[
+                                      const SizedBox(width: 4),
+                                      IconButton(
+                                        key: const Key('server_proxy_clear_btn'),
+                                        visualDensity: VisualDensity.compact,
+                                        tooltip: isZh ? '清除代理' : 'Clear Proxy',
+                                        onPressed: () {
+                                          _proxyCtrl.clear();
+                                          _applyProxyFromInput(showFeedback: true);
+                                        },
+                                        icon: const Icon(Icons.clear_rounded, size: 18),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ],
                       if (_serverProbeSuccess != null) ...[

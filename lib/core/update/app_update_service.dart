@@ -4,7 +4,7 @@ import 'package:dio/dio.dart';
 
 /// Build metadata synchronized with `pubspec.yaml`.
 class AppBuildInfo {
-  static const String currentVersion = '1.0.4';
+  static const String currentVersion = '1.0.5';
   static const String githubRepo = 'umeabc/moeflow-mobile';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$githubRepo/releases/latest';
