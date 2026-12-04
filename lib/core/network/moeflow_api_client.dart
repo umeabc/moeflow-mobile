@@ -1025,7 +1025,8 @@ class MoeflowApiClient {
         final resp = await _dio.get<dynamic>(
           '/v1/admin/users',
           queryParameters: {
-            if (word.trim().isNotEmpty) 'word': word.trim(),
+            // Backend `AdminUsersAPI.get` accesses `query["word"]` directly (throws 500 if omitted).
+            'word': word.trim(),
             'page': page,
             'limit': limit,
           },

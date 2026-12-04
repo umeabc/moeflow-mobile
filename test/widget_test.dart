@@ -223,6 +223,24 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
         markerMoveEdits.add(Map<String, dynamic>.from(options.data as Map));
       }
       payload = {'id': 's_1'};
+    } else if (path.endsWith('/v1/admin/users')) {
+      // Backend `AdminUsersAPI.get` requires `word` key even when empty.
+      if (!options.queryParameters.containsKey('word')) {
+        return ResponseBody.fromString('{"message": "Internal Server Error"}', 500, headers: headers);
+      }
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [
+        {
+          'id': 'u_1',
+          'name': 'AtelierTester',
+          'email': 'tester@moeflow.local',
+          'admin': isAdminUser,
+          'locale': {'id': 'auto'},
+        },
+      ];
     } else if (path.endsWith('/v1/admin/teams')) {
       payload = [
         {'id': 't_1', 'name': 'Schale Scanlations', 'project_set_count': 1, 'project_count': 1, 'image_count': 2},
@@ -512,6 +530,12 @@ void main() {
       await _pumpAsyncCycles(tester);
       expect(find.text('服务器系统状态'), findsOneWidget);
       expect(find.text('1.2.0'), findsOneWidget);
+
+      // Navigating to Users management must send `word` query param and load cleanly (no 500)
+      await tester.tap(find.text('用户管理'));
+      await _pumpAsyncCycles(tester);
+      expect(find.text('AtelierTester'), findsWidgets);
+      expect(find.text('tester@moeflow.local'), findsOneWidget);
     });
 
     testWidgets('MangaEditorScreen hides OCR original text field and tracks marker drag 1:1',
