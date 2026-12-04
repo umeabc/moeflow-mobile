@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +13,7 @@ import 'package:moeflow_mobile/core/network/server_url_normalizer.dart';
 import 'package:moeflow_mobile/core/state/app_controller.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_palette.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_theme.dart';
+import 'package:moeflow_mobile/core/update/app_update_service.dart';
 import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -25,6 +27,9 @@ Future<void> _pumpAsyncCycles(WidgetTester tester, {int cycles = 4}) async {
 
 /// In-memory Dio adapter for deterministic offline widget & client testing.
 class _FakeMoeflowAdapter implements HttpClientAdapter {
+  _FakeMoeflowAdapter({this.isAdminUser = false});
+
+  final bool isAdminUser;
   int requestCount = 0;
   final List<Map<String, dynamic>> markerMoveEdits = [];
 
@@ -137,7 +142,7 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
         'id': 'u_1',
         'name': 'AtelierTester',
         'signature': 'Kivotos Translator',
-        'admin': false,
+        'admin': isAdminUser,
         'locale': {'id': 'auto'},
       };
     } else if (path.endsWith('/v1/user/notices')) {
@@ -218,6 +223,14 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
         markerMoveEdits.add(Map<String, dynamic>.from(options.data as Map));
       }
       payload = {'id': 's_1'};
+    } else if (path.endsWith('/v1/admin/teams')) {
+      payload = [
+        {'id': 't_1', 'name': 'Schale Scanlations', 'project_set_count': 1, 'project_count': 1, 'image_count': 2},
+      ];
+    } else if (path.endsWith('/v1/admin/storage-usage')) {
+      payload = {'storage_type': 'LOCAL', 'total': 1000000, 'used': 250000, 'free': 750000};
+    } else if (path.endsWith('/v1/admin/system-status')) {
+      payload = {'cpu_percent': 12.5, 'memory_percent': 40.0, 'disk_percent': 25.0, 'system_version': '1.2.0', 'storage_type': 'LOCAL'};
     } else {
       payload = <dynamic>[];
     }
@@ -425,6 +438,17 @@ void main() {
       expect(find.text('Blue Archive 4-Koma #42'), findsWidgets);
       expect(find.text('001.png'), findsOneWidget);
       expect(find.text('翻校嵌作'), findsWidgets);
+      expect(find.byType(DropTarget), findsWidgets);
+
+      // Leftmost PC NavigationRail is compact by default and hideable / showable!
+      final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+      expect(rail.extended, isFalse);
+      await tester.tap(find.byKey(const Key('pc_rail_hide_btn')));
+      await tester.pump();
+      expect(find.byType(NavigationRail), findsNothing);
+      expect(find.byKey(const Key('pc_rail_show_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pc_rail_show_btn')));
+      await tester.pump();
       expect(find.byType(NavigationRail), findsOneWidget);
 
       // Switching to Teams tab shows 3-column workspace (Sets | Projects | Images) inline
@@ -434,11 +458,60 @@ void main() {
       expect(find.text('Vol. 1'), findsWidgets);
       expect(find.text('001.png'), findsWidgets);
 
+      // Non-admin user does NOT see admin backend entry under Account & Notices,
+      // but DOES see online update check entry!
+      await tester.tap(find.text('我的'));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(find.byKey(const Key('online_update_check_tile')), findsOneWidget);
+      expect(find.byKey(const Key('admin_backend_entry_card')), findsNothing);
+
       // Resize to phone viewport (390x844) and confirm mobile NavigationBar is shown
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       await tester.pump();
       expect(find.byType(NavigationBar), findsOneWidget);
+    });
+
+    testWidgets('shows admin backend portal in Account tab ONLY for site administrators and checks semver updates',
+        (tester) async {
+      expect(AppUpdateCheckResult.isNewerVersion('v1.0.4', '1.0.3'), isTrue);
+      expect(AppUpdateCheckResult.isNewerVersion('v1.0.3', '1.0.3'), isFalse);
+      expect(AppUpdateCheckResult.isNewerVersion('v1.0.2', '1.0.3'), isFalse);
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_admin_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = _FakeMoeflowAdapter(isAdminUser: true);
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_admin_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      await tester.pumpWidget(MoeflowMobileApp(controller: controller));
+      await _pumpAsyncCycles(tester);
+
+      await tester.tap(find.text('我的'));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(find.byKey(const Key('online_update_check_tile')), findsOneWidget);
+      expect(find.byKey(const Key('admin_backend_entry_card')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('admin_backend_entry_card')));
+      await _pumpAsyncCycles(tester);
+      expect(find.text('服务器系统状态'), findsOneWidget);
+      expect(find.text('1.2.0'), findsOneWidget);
     });
 
     testWidgets('MangaEditorScreen hides OCR original text field and tracks marker drag 1:1',

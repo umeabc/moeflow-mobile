@@ -19,6 +19,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
   final GlobalKey _tabsKey = GlobalKey();
   int _selectedIndex = 0;
   bool _shownLoginNoticePopup = false;
+  bool _desktopRailHidden = false;
+  bool _desktopRailExpanded = false;
 
   static const List<Widget> _tabs = [
     MyProjectsTab(),
@@ -82,105 +84,201 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
         final isDesktopOrTablet =
             constraints.maxWidth >= 760 && constraints.maxWidth > constraints.maxHeight;
         if (isDesktopOrTablet) {
-          final isExtended = constraints.maxWidth >= 1060;
+          final isExtended = _desktopRailExpanded && constraints.maxWidth >= 960;
           return Scaffold(
-            body: Row(
+            body: Stack(
+              fit: StackFit.expand,
               children: [
-                NavigationRail(
-                  selectedIndex: _selectedIndex,
-                  extended: isExtended,
-                  backgroundColor: tokens.surface,
-                  onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
-                  leading: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 12, 8, 16),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 36,
-                          height: 36,
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: tokens.border),
-                          ),
-                          child: Image.asset(
-                            'assets/icon/moeflow_logo.png',
-                            fit: BoxFit.contain,
+                Row(
+                  children: [
+                    if (!_desktopRailHidden) ...[
+                      NavigationRail(
+                        selectedIndex: _selectedIndex,
+                        extended: isExtended,
+                        labelType: isExtended
+                            ? NavigationRailLabelType.none
+                            : NavigationRailLabelType.all,
+                        minWidth: 64,
+                        minExtendedWidth: 176,
+                        backgroundColor: tokens.surface,
+                        onDestinationSelected: (idx) => setState(() => _selectedIndex = idx),
+                        leading: Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 32,
+                                    height: 32,
+                                    padding: const EdgeInsets.all(3.5),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(9),
+                                      border: Border.all(color: tokens.border),
+                                    ),
+                                    child: Image.asset(
+                                      'assets/icon/moeflow_logo.png',
+                                      fit: BoxFit.contain,
+                                    ),
+                                  ),
+                                  if (isExtended) ...[
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      strings.siteName,
+                                      style: TextStyle(
+                                        color: tokens.textPrimary,
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              IconButton(
+                                key: const Key('pc_rail_hide_btn'),
+                                visualDensity: VisualDensity.compact,
+                                tooltip: ctrl.isZh ? '隐藏侧边栏' : 'Hide Sidebar',
+                                onPressed: () => setState(() => _desktopRailHidden = true),
+                                icon: Icon(
+                                  Icons.chevron_left_rounded,
+                                  size: 18,
+                                  color: tokens.textMuted,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        if (isExtended) ...[
-                          const SizedBox(width: 10),
-                          Text(
-                            strings.siteName,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
+                        trailing: Expanded(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (constraints.maxWidth >= 960)
+                                    IconButton(
+                                      key: const Key('pc_rail_expand_btn'),
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: isExtended
+                                          ? (ctrl.isZh ? '收起标签' : 'Collapse Labels')
+                                          : (ctrl.isZh ? '展开标签' : 'Expand Labels'),
+                                      onPressed: () => setState(
+                                        () => _desktopRailExpanded = !_desktopRailExpanded,
+                                      ),
+                                      icon: Icon(
+                                        isExtended
+                                            ? Icons.unfold_less_rounded
+                                            : Icons.unfold_more_rounded,
+                                        size: 18,
+                                        color: tokens.textSecondary,
+                                      ),
+                                    ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: ctrl.isZh ? '主题配色与语言' : 'Theme & Language',
+                                    onPressed: () => ThemePickerSheet.show(
+                                      context,
+                                      currentPalette: ctrl.palette,
+                                      currentThemeMode: ctrl.themeMode,
+                                      currentLocaleCode: ctrl.localeCode,
+                                      onPaletteChanged: ctrl.setPalette,
+                                      onThemeModeChanged: ctrl.setThemeMode,
+                                      onLocaleChanged: ctrl.setLocaleCode,
+                                    ),
+                                    icon: Icon(
+                                      Icons.palette_outlined,
+                                      size: 20,
+                                      color: tokens.primaryAccent,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  trailing: Expanded(
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: IconButton(
-                          tooltip: ctrl.isZh ? '主题配色与语言' : 'Theme & Language',
-                          onPressed: () => ThemePickerSheet.show(
-                            context,
-                            currentPalette: ctrl.palette,
-                            currentThemeMode: ctrl.themeMode,
-                            currentLocaleCode: ctrl.localeCode,
-                            onPaletteChanged: ctrl.setPalette,
-                            onThemeModeChanged: ctrl.setThemeMode,
-                            onLocaleChanged: ctrl.setLocaleCode,
+                        ),
+                        destinations: [
+                          NavigationRailDestination(
+                            icon: const Icon(Icons.dashboard_outlined),
+                            selectedIcon: const Icon(Icons.dashboard_rounded),
+                            label: Text(strings.t('nav.projects')),
                           ),
-                          icon: Icon(
-                            Icons.palette_outlined,
-                            color: tokens.primaryAccent,
+                          NavigationRailDestination(
+                            icon: const Icon(Icons.groups_2_outlined),
+                            selectedIcon: const Icon(Icons.groups_2_rounded),
+                            label: Text(strings.t('nav.teams')),
+                          ),
+                          NavigationRailDestination(
+                            icon: const Icon(Icons.manage_search_rounded),
+                            selectedIcon: const Icon(Icons.manage_search_rounded),
+                            label: Text(strings.t('nav.search')),
+                          ),
+                          NavigationRailDestination(
+                            icon: Badge(
+                              isLabelVisible: unreadCount > 0,
+                              label: Text('$unreadCount'),
+                              child: const Icon(Icons.person_outline_rounded),
+                            ),
+                            selectedIcon: Badge(
+                              isLabelVisible: unreadCount > 0,
+                              label: Text('$unreadCount'),
+                              child: const Icon(Icons.person_rounded),
+                            ),
+                            label: Text(strings.t('nav.me')),
+                          ),
+                        ],
+                      ),
+                      VerticalDivider(width: 1, thickness: 1, color: tokens.border),
+                    ],
+                    Expanded(child: bodyStack),
+                  ],
+                ),
+                if (_desktopRailHidden)
+                  Positioned(
+                    left: 10,
+                    bottom: 12,
+                    child: Material(
+                      elevation: 3,
+                      color: tokens.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        key: const Key('pc_rail_show_btn'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => setState(() => _desktopRailHidden = false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: tokens.border),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Badge(
+                                isLabelVisible: unreadCount > 0,
+                                label: Text('$unreadCount'),
+                                child: Icon(
+                                  Icons.menu_open_rounded,
+                                  size: 18,
+                                  color: tokens.primaryAccent,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 17,
+                                color: tokens.textSecondary,
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
                   ),
-                  destinations: [
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.dashboard_outlined),
-                      selectedIcon: const Icon(Icons.dashboard_rounded),
-                      label: Text(strings.t('nav.projects')),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.groups_2_outlined),
-                      selectedIcon: const Icon(Icons.groups_2_rounded),
-                      label: Text(strings.t('nav.teams')),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.manage_search_rounded),
-                      selectedIcon: const Icon(Icons.manage_search_rounded),
-                      label: Text(strings.t('nav.search')),
-                    ),
-                    NavigationRailDestination(
-                      icon: Badge(
-                        isLabelVisible: unreadCount > 0,
-                        label: Text('$unreadCount'),
-                        child: const Icon(Icons.person_outline_rounded),
-                      ),
-                      selectedIcon: Badge(
-                        isLabelVisible: unreadCount > 0,
-                        label: Text('$unreadCount'),
-                        child: const Icon(Icons.person_rounded),
-                      ),
-                      label: Text(strings.t('nav.me')),
-                    ),
-                  ],
-                ),
-                VerticalDivider(width: 1, thickness: 1, color: tokens.border),
-                Expanded(child: bodyStack),
               ],
             ),
           );

@@ -119,6 +119,7 @@ class MoeflowUser {
     this.localeId = 'auto',
     this.admin = false,
     this.email,
+    this.lastActiveTime,
     this.role,
   });
 
@@ -130,6 +131,7 @@ class MoeflowUser {
   final String localeId;
   final bool admin;
   final String? email;
+  final String? lastActiveTime;
   final MoeflowRole? role;
 
   factory MoeflowUser.fromJson(Map<String, dynamic> json) {
@@ -146,6 +148,7 @@ class MoeflowUser {
       localeId: localeId,
       admin: json['admin'] == true,
       email: json['email']?.toString(),
+      lastActiveTime: json['last_active_time']?.toString(),
       role: json['role'] is Map
           ? MoeflowRole.fromJson(Map<String, dynamic>.from(json['role'] as Map))
           : null,
@@ -545,6 +548,7 @@ class MoeflowFile {
     this.originalAuthor = '',
     this.url = '',
     this.coverUrl = '',
+    this.safeCheckUrl = '',
     this.projectId,
     this.prevImageId,
     this.nextImageId,
@@ -568,6 +572,7 @@ class MoeflowFile {
   final String originalAuthor;
   final String url;
   final String coverUrl;
+  final String safeCheckUrl;
   final String? projectId;
   final String? prevImageId;
   final String? nextImageId;
@@ -611,6 +616,7 @@ class MoeflowFile {
       originalAuthor: originalAuthor ?? this.originalAuthor,
       url: url,
       coverUrl: coverUrl,
+      safeCheckUrl: safeCheckUrl,
       projectId: projectId,
       prevImageId: prevImageId,
       nextImageId: nextImageId,
@@ -642,6 +648,7 @@ class MoeflowFile {
       originalAuthor: json['original_author']?.toString() ?? '',
       url: json['url']?.toString() ?? '',
       coverUrl: json['cover_url']?.toString() ?? '',
+      safeCheckUrl: json['safe_check_url']?.toString() ?? '',
       projectId: json['project_id']?.toString(),
       prevImageId: json['prev_image'] is Map ? json['prev_image']['id']?.toString() : null,
       nextImageId: json['next_image'] is Map ? json['next_image']['id']?.toString() : null,
@@ -998,6 +1005,7 @@ class MoeflowNotice {
     required this.id,
     required this.title,
     required this.content,
+    this.enabled = true,
     this.createTime,
     this.createUserName = '',
     this.read = false,
@@ -1006,15 +1014,17 @@ class MoeflowNotice {
   final String id;
   final String title;
   final String content;
+  final bool enabled;
   final String? createTime;
   final String createUserName;
   final bool read;
 
-  MoeflowNotice copyWith({bool? read}) {
+  MoeflowNotice copyWith({bool? read, bool? enabled}) {
     return MoeflowNotice(
       id: id,
       title: title,
       content: content,
+      enabled: enabled ?? this.enabled,
       createTime: createTime,
       createUserName: createUserName,
       read: read ?? this.read,
@@ -1026,6 +1036,7 @@ class MoeflowNotice {
       id: json['id']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
+      enabled: json['enabled'] != false,
       createTime: json['create_time']?.toString(),
       createUserName: json['create_user_name']?.toString() ?? '',
       read: json['read'] == true,
@@ -1112,4 +1123,305 @@ class LlmPresetConfig {
       baseUrl: 'https://api.deepseek.com/v1/',
     ),
   ];
+}
+
+// ---------------------------------------------------------------------------
+// Admin Backend Models (Site Administrator Console)
+// ---------------------------------------------------------------------------
+
+class AdminTeamSummary {
+  const AdminTeamSummary({
+    required this.id,
+    required this.name,
+    this.projectSetCount = 0,
+    this.projectCount = 0,
+    this.imageCount = 0,
+  });
+
+  final String id;
+  final String name;
+  final int projectSetCount;
+  final int projectCount;
+  final int imageCount;
+
+  factory AdminTeamSummary.fromJson(Map<String, dynamic> json) {
+    return AdminTeamSummary(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      projectSetCount: (json['project_set_count'] as num?)?.toInt() ?? 0,
+      projectCount: (json['project_count'] as num?)?.toInt() ?? 0,
+      imageCount: (json['image_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AdminStorageUsage {
+  const AdminStorageUsage({
+    this.storageType = '',
+    this.total = 0,
+    this.used = 0,
+    this.free = 0,
+  });
+
+  final String storageType;
+  final int total;
+  final int used;
+  final int free;
+
+  factory AdminStorageUsage.fromJson(Map<String, dynamic> json) {
+    return AdminStorageUsage(
+      storageType: json['storage_type']?.toString() ?? '',
+      total: (json['total'] as num?)?.toInt() ?? 0,
+      used: (json['used'] as num?)?.toInt() ?? 0,
+      free: (json['free'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AdminSystemStatus {
+  const AdminSystemStatus({
+    this.cpuPercent,
+    this.memoryPercent,
+    this.diskPercent,
+    this.systemVersion,
+    this.storageType = '',
+  });
+
+  final double? cpuPercent;
+  final double? memoryPercent;
+  final double? diskPercent;
+  final String? systemVersion;
+  final String storageType;
+
+  factory AdminSystemStatus.fromJson(Map<String, dynamic> json) {
+    return AdminSystemStatus(
+      cpuPercent: (json['cpu_percent'] as num?)?.toDouble(),
+      memoryPercent: (json['memory_percent'] as num?)?.toDouble(),
+      diskPercent: (json['disk_percent'] as num?)?.toDouble(),
+      systemVersion: json['system_version']?.toString(),
+      storageType: json['storage_type']?.toString() ?? '',
+    );
+  }
+}
+
+class AdminContributionStat {
+  const AdminContributionStat({
+    required this.userId,
+    required this.name,
+    this.email = '',
+    this.translatorCount = 0,
+    this.proofreaderCount = 0,
+    this.typesetterCount = 0,
+    this.total = 0,
+  });
+
+  final String userId;
+  final String name;
+  final String email;
+  final int translatorCount;
+  final int proofreaderCount;
+  final int typesetterCount;
+  final int total;
+
+  factory AdminContributionStat.fromJson(Map<String, dynamic> json) {
+    return AdminContributionStat(
+      userId: json['user_id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      email: json['email']?.toString() ?? '',
+      translatorCount: (json['translator_count'] as num?)?.toInt() ?? 0,
+      proofreaderCount: (json['proofreader_count'] as num?)?.toInt() ?? 0,
+      typesetterCount: (json['typesetter_count'] as num?)?.toInt() ?? 0,
+      total: (json['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class AdminInviteCode {
+  const AdminInviteCode({
+    required this.id,
+    required this.code,
+    this.teamId,
+    this.teamName = '',
+    this.role = '',
+    this.enabled = true,
+    this.useCount = 0,
+    this.createTime,
+  });
+
+  final String id;
+  final String code;
+  final String? teamId;
+  final String teamName;
+  final String role;
+  final bool enabled;
+  final int useCount;
+  final String? createTime;
+
+  factory AdminInviteCode.fromJson(Map<String, dynamic> json) {
+    return AdminInviteCode(
+      id: json['id']?.toString() ?? '',
+      code: json['code']?.toString() ?? '',
+      teamId: json['team_id']?.toString(),
+      teamName: json['team_name']?.toString() ?? '',
+      role: json['role']?.toString() ?? '',
+      enabled: json['enabled'] != false,
+      useCount: (json['use_count'] as num?)?.toInt() ?? 0,
+      createTime: json['create_time']?.toString(),
+    );
+  }
+}
+
+class AdminSiteSetting {
+  const AdminSiteSetting({
+    this.onlyAllowAdminCreateTeam = false,
+    this.autoJoinTeamIds = const [],
+    this.downloadProxy = '',
+    this.blueskyAnonymous = true,
+    this.blueskyHandle = '',
+    this.blueskyAppPassword = '',
+    this.twitterAuth = '',
+    this.twitterCt0 = '',
+    this.pixivSession = '',
+    this.llmPresets = const [],
+  });
+
+  final bool onlyAllowAdminCreateTeam;
+  final List<String> autoJoinTeamIds;
+  final String downloadProxy;
+  final bool blueskyAnonymous;
+  final String blueskyHandle;
+  final String blueskyAppPassword;
+  final String twitterAuth;
+  final String twitterCt0;
+  final String pixivSession;
+  final List<LlmPresetConfig> llmPresets;
+
+  Map<String, dynamic> toJson() => {
+        'only_allow_admin_create_team': onlyAllowAdminCreateTeam,
+        'auto_join_team_ids': autoJoinTeamIds,
+        'download_proxy': downloadProxy,
+        'bluesky_anonymous': blueskyAnonymous,
+        'bluesky_handle': blueskyHandle,
+        'bluesky_app_password': blueskyAppPassword,
+        'twitter_auth': twitterAuth,
+        'twitter_ct0': twitterCt0,
+        'pixiv_session': pixivSession,
+        'llm_presets': [
+          for (final p in llmPresets)
+            {
+              'provider': p.provider,
+              'model': p.model,
+              'base_url': p.baseUrl,
+              'api_key': p.apiKey,
+              'use_admin_key': p.useAdminKey,
+            },
+        ],
+      };
+
+  factory AdminSiteSetting.fromJson(Map<String, dynamic> json) {
+    final rawTeams = json['auto_join_team_ids'];
+    final rawPresets = json['llm_presets'];
+    return AdminSiteSetting(
+      onlyAllowAdminCreateTeam: json['only_allow_admin_create_team'] == true,
+      autoJoinTeamIds: rawTeams is List ? rawTeams.map((e) => e.toString()).toList() : const [],
+      downloadProxy: json['download_proxy']?.toString() ?? '',
+      blueskyAnonymous: json['bluesky_anonymous'] != false,
+      blueskyHandle: json['bluesky_handle']?.toString() ?? '',
+      blueskyAppPassword: json['bluesky_app_password']?.toString() ?? '',
+      twitterAuth: json['twitter_auth']?.toString() ?? '',
+      twitterCt0: json['twitter_ct0']?.toString() ?? '',
+      pixivSession: json['pixiv_session']?.toString() ?? '',
+      llmPresets: rawPresets is List
+          ? rawPresets
+              .whereType<Map>()
+              .map((e) => LlmPresetConfig.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : const [],
+    );
+  }
+}
+
+class AdminActionLog {
+  const AdminActionLog({
+    required this.id,
+    this.userName = '',
+    this.actionType = '',
+    this.resourceType = '',
+    this.resourceName = '',
+    this.method = '',
+    this.path = '',
+    this.ip = '',
+    this.statusCode = 200,
+    this.createTime = '',
+  });
+
+  final String id;
+  final String userName;
+  final String actionType;
+  final String resourceType;
+  final String resourceName;
+  final String method;
+  final String path;
+  final String ip;
+  final int statusCode;
+  final String createTime;
+
+  factory AdminActionLog.fromJson(Map<String, dynamic> json) {
+    return AdminActionLog(
+      id: json['id']?.toString() ?? '',
+      userName: json['user_name']?.toString() ?? '',
+      actionType: json['action_type']?.toString() ?? '',
+      resourceType: json['resource_type']?.toString() ?? '',
+      resourceName: json['resource_name']?.toString() ?? '',
+      method: json['method']?.toString() ?? '',
+      path: json['path']?.toString() ?? '',
+      ip: json['ip']?.toString() ?? '',
+      statusCode: (json['status_code'] as num?)?.toInt() ?? 200,
+      createTime: json['create_time']?.toString() ?? '',
+    );
+  }
+}
+
+class AdminErrorLog {
+  const AdminErrorLog({
+    required this.id,
+    this.errorType = '',
+    this.errorClass = '',
+    this.errorMessage = '',
+    this.userName = '',
+    this.method = '',
+    this.path = '',
+    this.statusCode = 500,
+    this.resolved = false,
+    this.resolvedNote = '',
+    this.createTime = '',
+  });
+
+  final String id;
+  final String errorType;
+  final String errorClass;
+  final String errorMessage;
+  final String userName;
+  final String method;
+  final String path;
+  final int statusCode;
+  final bool resolved;
+  final String resolvedNote;
+  final String createTime;
+
+  factory AdminErrorLog.fromJson(Map<String, dynamic> json) {
+    return AdminErrorLog(
+      id: json['id']?.toString() ?? '',
+      errorType: json['error_type']?.toString() ?? '',
+      errorClass: json['error_class']?.toString() ?? '',
+      errorMessage: json['error_message']?.toString() ?? '',
+      userName: json['user_name']?.toString() ?? '',
+      method: json['method']?.toString() ?? '',
+      path: json['path']?.toString() ?? '',
+      statusCode: (json['status_code'] as num?)?.toInt() ?? 500,
+      resolved: json['resolved'] == true,
+      resolvedNote: json['resolved_note']?.toString() ?? '',
+      createTime: json['create_time']?.toString() ?? '',
+    );
+  }
 }

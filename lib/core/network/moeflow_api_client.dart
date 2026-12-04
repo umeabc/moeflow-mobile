@@ -979,4 +979,270 @@ class MoeflowApiClient {
             .toList();
         return SourceMarker.orderForDisplay(parsed);
       });
+
+  // ---------------------------------------------------------------------------
+  // 6. Site Administrator Console Endpoints (`/v1/admin/*`)
+  // ---------------------------------------------------------------------------
+
+  Future<List<AdminTeamSummary>> adminListTeams() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/teams');
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => AdminTeamSummary.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<void> adminDeleteTeam(String teamId) => _guard(() async {
+        await _dio.delete<dynamic>('/v1/admin/teams/$teamId');
+      });
+
+  Future<AdminStorageUsage> adminGetStorageUsage() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/storage-usage');
+        return AdminStorageUsage.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<AdminSystemStatus> adminGetSystemStatus() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/system-status');
+        return AdminSystemStatus.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<List<AdminContributionStat>> adminGetContributionStats() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/contribution-stats');
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => AdminContributionStat.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<PaginatedList<MoeflowUser>> adminListUsers({
+    String word = '',
+    int page = 1,
+    int limit = 30,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.get<dynamic>(
+          '/v1/admin/users',
+          queryParameters: {
+            if (word.trim().isNotEmpty) 'word': word.trim(),
+            'page': page,
+            'limit': limit,
+          },
+        );
+        return _parsePaginated(resp, MoeflowUser.fromJson, fallbackPage: page, fallbackLimit: limit);
+      });
+
+  Future<void> adminCreateUser({
+    required String email,
+    required String name,
+    required String password,
+  }) =>
+      _guard(() async {
+        await _dio.post<dynamic>(
+          '/v1/admin/users',
+          data: {
+            'email': email.trim(),
+            'name': name.trim(),
+            'password': password,
+          },
+        );
+      });
+
+  Future<void> adminChangeAdminStatus({
+    required String userId,
+    required bool isAdmin,
+  }) =>
+      _guard(() async {
+        await _dio.put<dynamic>(
+          '/v1/admin/admin-status',
+          data: {'user_id': userId, 'status': isAdmin},
+        );
+      });
+
+  Future<void> adminEditUserPassword({
+    required String userId,
+    required String password,
+  }) =>
+      _guard(() async {
+        await _dio.put<dynamic>(
+          '/v1/admin/users/$userId',
+          data: {'password': password},
+        );
+      });
+
+  Future<void> adminDeactivateUser(String userId) => _guard(() async {
+        await _dio.put<dynamic>('/v1/admin/users/$userId/deactivate');
+      });
+
+  Future<PaginatedList<MoeflowFile>> adminListFiles({
+    required List<int> safeStatuses,
+    int page = 1,
+    int limit = 30,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.get<dynamic>(
+          '/v1/admin/files',
+          queryParameters: {
+            'safe_status': safeStatuses,
+            'page': page,
+            'limit': limit,
+          },
+        );
+        return _parsePaginated(resp, MoeflowFile.fromJson, fallbackPage: page, fallbackLimit: limit);
+      });
+
+  Future<void> adminSafeCheckFiles({
+    required List<String> safeFileIds,
+    required List<String> unsafeFileIds,
+  }) =>
+      _guard(() async {
+        await _dio.put<dynamic>(
+          '/v1/admin/files/safe-status',
+          data: {
+            'safe_files': safeFileIds,
+            'unsafe_files': unsafeFileIds,
+          },
+        );
+      });
+
+  Future<List<AdminInviteCode>> adminListInvitationCodes() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/invitation-codes');
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => AdminInviteCode.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<AdminInviteCode> adminCreateInvitationCode({
+    required String teamId,
+    String? role,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.post<dynamic>(
+          '/v1/admin/invitation-codes',
+          data: {
+            'team_id': teamId,
+            if (role != null && role.isNotEmpty) 'role': role,
+          },
+        );
+        return AdminInviteCode.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<AdminInviteCode> adminEditInvitationCode({
+    required String inviteId,
+    bool? enabled,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.put<dynamic>(
+          '/v1/admin/invitation-codes/$inviteId',
+          data: {
+            'enabled': ?enabled,
+          },
+        );
+        return AdminInviteCode.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<void> adminDeleteInvitationCode(String inviteId) => _guard(() async {
+        await _dio.delete<dynamic>('/v1/admin/invitation-codes/$inviteId');
+      });
+
+  Future<List<MoeflowNotice>> adminListNotices() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/notices');
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => MoeflowNotice.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<MoeflowNotice> adminCreateNotice({
+    required String title,
+    required String content,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.post<dynamic>(
+          '/v1/admin/notices',
+          data: {'title': title.trim(), 'content': content.trim()},
+        );
+        return MoeflowNotice.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<MoeflowNotice> adminEditNotice({
+    required String noticeId,
+    String? title,
+    String? content,
+    bool? enabled,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.put<dynamic>(
+          '/v1/admin/notices/$noticeId',
+          data: {
+            if (title != null) 'title': title.trim(),
+            if (content != null) 'content': content.trim(),
+            'enabled': ?enabled,
+          },
+        );
+        return MoeflowNotice.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<void> adminDeleteNotice(String noticeId) => _guard(() async {
+        await _dio.delete<dynamic>('/v1/admin/notices/$noticeId');
+      });
+
+  Future<AdminSiteSetting> adminGetSiteSetting() => _guard(() async {
+        final resp = await _dio.get<dynamic>('/v1/admin/site-setting');
+        return AdminSiteSetting.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<AdminSiteSetting> adminUpdateSiteSetting(AdminSiteSetting setting) => _guard(() async {
+        final resp = await _dio.put<dynamic>(
+          '/v1/admin/site-setting',
+          data: setting.toJson(),
+        );
+        return AdminSiteSetting.fromJson(Map<String, dynamic>.from(resp.data as Map));
+      });
+
+  Future<List<AdminActionLog>> adminGetActionLogs({int page = 1, int limit = 30}) =>
+      _guard(() async {
+        final resp = await _dio.get<dynamic>(
+          '/v1/admin/logs/actions',
+          queryParameters: {'page': page, 'limit': limit},
+        );
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => AdminActionLog.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<List<AdminErrorLog>> adminGetErrorLogs({int page = 1, int limit = 30}) =>
+      _guard(() async {
+        final resp = await _dio.get<dynamic>(
+          '/v1/admin/logs/errors',
+          queryParameters: {'page': page, 'limit': limit},
+        );
+        if (resp.data is! List) return const [];
+        return (resp.data as List)
+            .whereType<Map>()
+            .map((e) => AdminErrorLog.fromJson(Map<String, dynamic>.from(e)))
+            .toList();
+      });
+
+  Future<void> adminResolveErrorLog({
+    required String logId,
+    required bool resolved,
+    String? resolvedNote,
+  }) =>
+      _guard(() async {
+        await _dio.put<dynamic>(
+          '/v1/admin/logs/errors/$logId',
+          data: {
+            'resolved': resolved,
+            if (resolvedNote != null && resolvedNote.trim().isNotEmpty)
+              'resolved_note': resolvedNote.trim(),
+          },
+        );
+      });
 }

@@ -1,3 +1,4 @@
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -68,9 +69,44 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
   int _loadEpoch = 0;
   bool _loading = true;
   bool _uploading = false;
+  bool _isDraggingFilesOver = false;
   int _uploadDone = 0;
   int _uploadTotal = 0;
   String? _error;
+
+  static const Set<String> _imageExtensions = {
+    'png',
+    'jpg',
+    'jpeg',
+    'webp',
+    'gif',
+    'bmp',
+    'avif',
+  };
+
+  bool _isImageFilename(String name) {
+    final dotIdx = name.lastIndexOf('.');
+    if (dotIdx < 0 || dotIdx == name.length - 1) return false;
+    return _imageExtensions.contains(name.substring(dotIdx + 1).toLowerCase());
+  }
+
+  List<XFile> _collectDroppedImages(List<DropItem> items) {
+    final collected = <XFile>[];
+    void walk(DropItem item) {
+      if (item is DropItemDirectory) {
+        for (final child in item.children) {
+          walk(child);
+        }
+      } else if (_isImageFilename(item.name) || _isImageFilename(item.path)) {
+        collected.add(XFile(item.path, name: item.name));
+      }
+    }
+
+    for (final item in items) {
+      walk(item);
+    }
+    return collected;
+  }
 
   @override
   void initState() {
@@ -185,25 +221,53 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
   }
 
   Future<void> _pickAndUploadImages() async {
-    final proj = _project;
-    if (proj == null) return;
-    final ctrl = MoeflowScope.read(context);
-    final isZh = ctrl.isZh;
-
     final picker = ImagePicker();
     final picked = await picker.pickMultiImage();
-    if (picked.isEmpty || !mounted) return;
+    await _uploadImageBatch(picked);
+  }
+
+  Future<void> _handleDroppedFiles(DropDoneDetails details) async {
+    final proj = _project;
+    if (proj == null || !mounted) return;
+    final ctrl = MoeflowScope.read(context);
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final isZh = ctrl.isZh;
+    if (!proj.isWorking || !proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin)) {
+      return;
+    }
+
+    final droppedImages = _collectDroppedImages(details.files);
+    if (droppedImages.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            isZh
+                ? '未检测到支持的漫画图片格式（PNG / JPG / WEBP / GIF）'
+                : 'No supported image files found (PNG / JPG / WEBP / GIF).',
+          ),
+        ),
+      );
+      return;
+    }
+    await _uploadImageBatch(droppedImages);
+  }
+
+  Future<void> _uploadImageBatch(List<XFile> batch) async {
+    final proj = _project;
+    if (proj == null || batch.isEmpty || !mounted) return;
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
 
     setState(() {
       _uploading = true;
       _uploadDone = 0;
-      _uploadTotal = picked.length;
+      _uploadTotal = batch.length;
     });
 
     final dupMessages = <String>[];
     final errors = <String>[];
 
-    for (final xf in picked) {
+    for (final xf in batch) {
       if (!mounted) break;
       try {
         final bytes = await xf.readAsBytes();
@@ -682,8 +746,12 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
                             icon: Icons.collections_outlined,
                             title: isZh ? '暂无页稿' : 'No Manga Pages Yet',
                             message: isZh
-                                ? '上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。'
-                                : 'Upload manga pages or import from X, Bluesky, or Pixiv.',
+                                ? (isWideLandscape
+                                    ? '直接拖拽图片/文件夹到此区域上传，或点击「上传页稿 / 社媒导入」。'
+                                    : '上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。')
+                                : (isWideLandscape
+                                    ? 'Drag and drop images or folders here, or click Upload / Import URL.'
+                                    : 'Upload manga pages or import from X, Bluesky, or Pixiv.'),
                           )
                         : RefreshIndicator(
                             onRefresh: _loadProjectAndFiles,
@@ -771,10 +839,92 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
             ],
           );
 
+    final canUploadHere =
+        proj != null && proj.isWorking && proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin);
+
+    final wrappedDropContent = DropTarget(
+      enable: canUploadHere && !_uploading,
+      onDragEntered: (_) {
+        if (canUploadHere && !_isDraggingFilesOver) {
+          setState(() => _isDraggingFilesOver = true);
+        }
+      },
+      onDragExited: (_) {
+        if (_isDraggingFilesOver) {
+          setState(() => _isDraggingFilesOver = false);
+        }
+      },
+      onDragDone: (details) {
+        if (_isDraggingFilesOver) {
+          setState(() => _isDraggingFilesOver = false);
+        }
+        _handleDroppedFiles(details);
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          bodyContent,
+          if (_isDraggingFilesOver && canUploadHere)
+            IgnorePointer(
+              child: Container(
+                margin: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: tokens.primaryAccent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: tokens.primaryAccent,
+                    width: 2.5,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: Card(
+                  elevation: 4,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: BorderSide(color: tokens.primaryAccent),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.cloud_upload_outlined,
+                          size: 44,
+                          color: tokens.primaryAccent,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          isZh
+                              ? '松开鼠标即可上传漫画页稿至「${proj.name}」'
+                              : 'Drop images or folders to upload to "${proj.name}"',
+                          style: TextStyle(
+                            color: tokens.textPrimary,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          isZh
+                              ? '支持 PNG / JPG / WEBP / GIF 批量拖入'
+                              : 'Supports batch PNG / JPG / WEBP / GIF',
+                          style: TextStyle(color: tokens.textSecondary, fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
     if (widget.embeddedInDesktopWorkspace) {
       return ColoredBox(
         color: tokens.canvas,
-        child: bodyContent,
+        child: wrappedDropContent,
       );
     }
 
@@ -851,7 +1001,7 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
               ],
             )
           : null,
-      body: bodyContent,
+      body: wrappedDropContent,
     );
   }
 }

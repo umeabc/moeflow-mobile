@@ -4,16 +4,109 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/models/moeflow_models.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
+import '../../core/update/app_update_service.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
 import '../../shared/widgets/theme_picker_sheet.dart';
+import '../admin/admin_console_screen.dart';
 
-class NoticesAndMeTab extends StatelessWidget {
+class NoticesAndMeTab extends StatefulWidget {
   const NoticesAndMeTab({super.key});
+
+  @override
+  State<NoticesAndMeTab> createState() => _NoticesAndMeTabState();
+}
+
+class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
+  final AppUpdateService _updateService = AppUpdateService();
+  bool _checkingUpdate = false;
+  AppUpdateCheckResult? _updateResult;
+  String? _updateError;
 
   Future<void> _openExternalUrl(BuildContext context, String url) async {
     final uri = Uri.tryParse(url);
     if (uri == null) return;
     await launchUrl(uri, mode: LaunchMode.externalApplication);
+  }
+
+  Future<void> _checkForUpdates() async {
+    setState(() {
+      _checkingUpdate = true;
+      _updateError = null;
+    });
+    try {
+      final result = await _updateService.checkForUpdate();
+      if (!mounted) return;
+      setState(() => _updateResult = result);
+      if (result.hasUpdate && mounted) {
+        await _showUpdateDetailsDialog(result);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _updateError = e.toString());
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
+  Future<void> _showUpdateDetailsDialog(AppUpdateCheckResult result) async {
+    final isZh = MoeflowScope.read(context).isZh;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          result.hasUpdate
+              ? (isZh ? '发现新版本 ${result.tagName}' : 'Update Available: ${result.tagName}')
+              : (isZh ? '已是最新版本' : 'Up to Date'),
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isZh
+                    ? '当前版本：v${result.currentVersion}\n最新版本：${result.tagName}'
+                    : 'Current: v${result.currentVersion}\nLatest: ${result.tagName}',
+              ),
+              if (result.releaseNotes.trim().isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  result.releaseNotes.trim(),
+                  style: const TextStyle(fontSize: 12.5, height: 1.4),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(isZh ? '关闭' : 'Close'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _openExternalUrl(context, result.releaseUrl);
+            },
+            child: Text(isZh ? '查看 Release 页面' : 'Open Release Page'),
+          ),
+          if (result.preferredDownloadUrl.isNotEmpty &&
+              result.preferredDownloadUrl != result.releaseUrl)
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _openExternalUrl(context, result.preferredDownloadUrl);
+              },
+              icon: const Icon(Icons.download_rounded, size: 18),
+              label: Text(
+                isZh
+                    ? '下载 ${result.preferredAssetName}'
+                    : 'Download ${result.preferredAssetName}',
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showEditProfileDialog(BuildContext context, MoeflowAppController ctrl) async {
@@ -167,6 +260,34 @@ class NoticesAndMeTab extends StatelessWidget {
     final user = ctrl.currentUser;
     final isZh = ctrl.isZh;
     final unreadIds = ctrl.notices.where((n) => !n.read).map((n) => n.id).toList();
+    final isSiteAdmin = user?.admin == true;
+
+    String updateSubtitle() {
+      if (_checkingUpdate) {
+        return isZh
+            ? '正在检查 GitHub 最新版本… (当前 v${AppBuildInfo.currentVersion})'
+            : 'Checking for updates… (current v${AppBuildInfo.currentVersion})';
+      }
+      if (_updateError != null) {
+        return isZh
+            ? '检查更新失败（点击重试） · 当前 v${AppBuildInfo.currentVersion}'
+            : 'Update check failed (tap to retry) · v${AppBuildInfo.currentVersion}';
+      }
+      final res = _updateResult;
+      if (res != null) {
+        if (res.hasUpdate) {
+          return isZh
+              ? '发现新版本 ${res.tagName}（当前 v${res.currentVersion}）'
+              : 'New version ${res.tagName} available (current v${res.currentVersion})';
+        }
+        return isZh
+            ? '已是最新版本 v${res.currentVersion}'
+            : 'Up to date (v${res.currentVersion})';
+      }
+      return isZh
+          ? '当前版本 v${AppBuildInfo.currentVersion} · 点击检查线上更新'
+          : 'Current v${AppBuildInfo.currentVersion} · Tap to check online';
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -257,11 +378,96 @@ class NoticesAndMeTab extends StatelessWidget {
           ),
           const SizedBox(height: 16),
 
-          // Appearance, Palette & Tools Card
+          // Admin Backend Portal (Site Administrators ONLY)
+          if (isSiteAdmin) ...[
+            MoeflowPrismCard(
+              key: const Key('admin_backend_entry_card'),
+              padding: EdgeInsets.zero,
+              isSelected: true,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const AdminConsoleScreen(),
+                ),
+              ),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: tokens.primaryAccent.withValues(alpha: 0.14),
+                  child: Icon(
+                    Icons.admin_panel_settings_rounded,
+                    color: tokens.primaryAccent,
+                  ),
+                ),
+                title: Row(
+                  children: [
+                    Text(
+                      isZh ? '站点管理后台' : 'Site Admin Console',
+                      style: TextStyle(
+                        color: tokens.textPrimary,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: tokens.primaryAccent,
+                        borderRadius: BorderRadius.circular(5),
+                      ),
+                      child: const Text(
+                        'ADMIN',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                subtitle: Text(
+                  isZh
+                      ? '系统状态 · 用户与权限 · 图片审核 · 团队 · 邀请码 · 公告 · 站点设置 · 日志'
+                      : 'System Status · Users · Moderation · Teams · Invites · Notices · Settings · Logs',
+                  style: TextStyle(color: tokens.textSecondary, fontSize: 12),
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded),
+              ),
+            ),
+            const SizedBox(height: 16),
+          ],
+
+          // Appearance, Palette, Update Check & Tools Card
           MoeflowPrismCard(
             padding: EdgeInsets.zero,
             child: Column(
               children: [
+                ListTile(
+                  key: const Key('online_update_check_tile'),
+                  leading: Icon(
+                    _updateResult?.hasUpdate == true
+                        ? Icons.system_update_alt_rounded
+                        : Icons.update_rounded,
+                    color: _updateResult?.hasUpdate == true
+                        ? tokens.successColor
+                        : tokens.primaryAccent,
+                  ),
+                  title: Text(isZh ? '在线检查更新' : 'Check for Updates'),
+                  subtitle: Text(updateSubtitle()),
+                  trailing: _checkingUpdate
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : _updateResult?.hasUpdate == true
+                          ? FilledButton.tonal(
+                              onPressed: () => _showUpdateDetailsDialog(_updateResult!),
+                              child: Text(isZh ? '去更新' : 'Update'),
+                            )
+                          : const Icon(Icons.refresh_rounded, size: 19),
+                  onTap: _checkingUpdate ? null : _checkForUpdates,
+                ),
+                Divider(height: 1, color: tokens.border),
                 ListTile(
                   leading: Icon(Icons.palette_outlined, color: tokens.primaryAccent),
                   title: Text(isZh ? '主题配色与语言' : 'Theme Palette & Language'),
