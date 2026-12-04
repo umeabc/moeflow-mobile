@@ -627,11 +627,12 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
                                 compact: true,
                                 onPressed: _uploading ? null : _pickAndUploadImages,
                               ),
-                              OutlinedButton.icon(
-                                onPressed: openSocialImport,
-                                icon: const Icon(Icons.add_link_rounded, size: 17),
-                                label: Text(isZh ? '社媒导入' : 'Import URL'),
-                              ),
+                              if (ctrl.isIrohaMod)
+                                OutlinedButton.icon(
+                                  onPressed: openSocialImport,
+                                  icon: const Icon(Icons.add_link_rounded, size: 17),
+                                  label: Text(isZh ? '社媒导入' : 'Import URL'),
+                                ),
                             ],
                             if (target != null &&
                                 proj.isWorking &&
@@ -981,13 +982,15 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                FloatingActionButton.small(
-                  heroTag: 'social_import_fab',
-                  tooltip: isZh ? '社媒/链接导入' : 'Import from X/Pixiv/URL',
-                  onPressed: openSocialImport,
-                  child: const Icon(Icons.add_link_rounded),
-                ),
-                const SizedBox(height: 10),
+                if (ctrl.isIrohaMod) ...[
+                  FloatingActionButton.small(
+                    heroTag: 'social_import_fab',
+                    tooltip: isZh ? '社媒/链接导入' : 'Import from X/Pixiv/URL',
+                    onPressed: openSocialImport,
+                    child: const Icon(Icons.add_link_rounded),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 FloatingActionButton.extended(
                   heroTag: 'upload_pages_fab',
                   onPressed: _uploading ? null : _pickAndUploadImages,
@@ -1057,7 +1060,7 @@ class _ProjectSettingsAndAuthorTemplateSheetState
   Future<void> _saveSettings() async {
     final ctrl = MoeflowScope.read(context);
     final isZh = ctrl.isZh;
-    if (widget.project.withAuthor) {
+    if (ctrl.isIrohaMod && widget.project.withAuthor) {
       final invalid = AuthorTemplateHelper.findInvalidTokens(_templateCtrl.text);
       if (invalid.isNotEmpty) {
         setState(() {
@@ -1078,7 +1081,8 @@ class _ProjectSettingsAndAuthorTemplateSheetState
         projectId: widget.project.id,
         name: _nameCtrl.text,
         intro: _introCtrl.text,
-        authorLabelTemplate: widget.project.withAuthor ? _templateCtrl.text : null,
+        authorLabelTemplate:
+            (ctrl.isIrohaMod && widget.project.withAuthor) ? _templateCtrl.text : null,
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
@@ -1140,8 +1144,8 @@ class _ProjectSettingsAndAuthorTemplateSheetState
               decoration: InputDecoration(labelText: isZh ? '项目简介' : 'Project Intro'),
             ),
 
-            // Author Label Template Editor (when withAuthor == true)
-            if (widget.project.withAuthor) ...[
+            // Author Label Template Editor (irohamod when withAuthor == true)
+            if (ctrl.isIrohaMod && widget.project.withAuthor) ...[
               const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1234,7 +1238,7 @@ class _ProjectSettingsAndAuthorTemplateSheetState
                 spacing: 8,
                 runSpacing: 8,
                 children: [
-                  if (widget.project.isWorking)
+                  if (ctrl.isIrohaMod && widget.project.isWorking)
                     OutlinedButton.icon(
                       onPressed: _saving
                           ? null
@@ -1253,7 +1257,7 @@ class _ProjectSettingsAndAuthorTemplateSheetState
                       icon: const Icon(Icons.inventory_2_outlined, size: 17),
                       label: Text(isZh ? '归档项目（保留图片只读）' : 'Archive (Keep Images)'),
                     ),
-                  if (widget.project.isArchived)
+                  if (ctrl.isIrohaMod && widget.project.isArchived)
                     OutlinedButton.icon(
                       onPressed: _saving
                           ? null

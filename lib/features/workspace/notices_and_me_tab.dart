@@ -486,28 +486,30 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
                   ),
                 ),
                 Divider(height: 1, color: tokens.border),
-                ListTile(
-                  leading: Icon(Icons.extension_outlined, color: tokens.focusRing),
-                  title: Text(isZh ? '下载 LabelPlus PS 嵌字脚本' : 'Download LabelPlus PS Script'),
-                  subtitle: Text(ctrl.serverConfig.psScriptDownloadUrl('labelplus')),
-                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                  onTap: () => _openExternalUrl(
-                    context,
-                    ctrl.serverConfig.psScriptDownloadUrl('labelplus'),
+                if (ctrl.isIrohaMod) ...[
+                  ListTile(
+                    leading: Icon(Icons.extension_outlined, color: tokens.focusRing),
+                    title: Text(isZh ? '下载 LabelPlus PS 嵌字脚本' : 'Download LabelPlus PS Script'),
+                    subtitle: Text(ctrl.serverConfig.psScriptDownloadUrl('labelplus')),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onTap: () => _openExternalUrl(
+                      context,
+                      ctrl.serverConfig.psScriptDownloadUrl('labelplus'),
+                    ),
                   ),
-                ),
-                Divider(height: 1, color: tokens.border),
-                ListTile(
-                  leading: Icon(Icons.auto_fix_high_outlined, color: tokens.authorMarkerColor),
-                  title: Text(isZh ? '下载 LLM 自动去字脚本' : 'Download LLM Inpaint PS Script'),
-                  subtitle: Text(ctrl.serverConfig.psScriptDownloadUrl('llm')),
-                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
-                  onTap: () => _openExternalUrl(
-                    context,
-                    ctrl.serverConfig.psScriptDownloadUrl('llm'),
+                  Divider(height: 1, color: tokens.border),
+                  ListTile(
+                    leading: Icon(Icons.auto_fix_high_outlined, color: tokens.authorMarkerColor),
+                    title: Text(isZh ? '下载 LLM 自动去字脚本' : 'Download LLM Inpaint PS Script'),
+                    subtitle: Text(ctrl.serverConfig.psScriptDownloadUrl('llm')),
+                    trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                    onTap: () => _openExternalUrl(
+                      context,
+                      ctrl.serverConfig.psScriptDownloadUrl('llm'),
+                    ),
                   ),
-                ),
-                Divider(height: 1, color: tokens.border),
+                  Divider(height: 1, color: tokens.border),
+                ],
                 ListTile(
                   leading: const Icon(Icons.password_rounded),
                   title: Text(isZh ? '修改密码' : 'Change Password'),
@@ -527,77 +529,79 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
           ),
           const SizedBox(height: 22),
 
-          // Site Notices Section
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                isZh ? '站点公告 (${ctrl.notices.length})' : 'Site Notices (${ctrl.notices.length})',
-                style: TextStyle(
-                  color: tokens.textPrimary,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
+          // Site Notices Section (irohamod)
+          if (ctrl.isIrohaMod) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  isZh ? '站点公告 (${ctrl.notices.length})' : 'Site Notices (${ctrl.notices.length})',
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              if (unreadIds.isNotEmpty)
-                TextButton.icon(
-                  onPressed: () => ctrl.markNoticesRead(unreadIds),
-                  icon: const Icon(Icons.done_all_rounded, size: 17),
-                  label: Text(isZh ? '全部标为已读' : 'Mark all read'),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (ctrl.notices.isEmpty)
-            MoeflowPrismCard(
-              child: Text(
-                isZh ? '暂无站点公告' : 'No site announcements.',
-                style: TextStyle(color: tokens.textMuted),
-              ),
-            )
-          else
-            for (final MoeflowNotice notice in ctrl.notices) ...[
+                if (unreadIds.isNotEmpty)
+                  TextButton.icon(
+                    onPressed: () => ctrl.markNoticesRead(unreadIds),
+                    icon: const Icon(Icons.done_all_rounded, size: 17),
+                    label: Text(isZh ? '全部标为已读' : 'Mark all read'),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (ctrl.notices.isEmpty)
               MoeflowPrismCard(
-                margin: const EdgeInsets.only(bottom: 10),
-                isSelected: !notice.read,
-                onTap: notice.read ? null : () => ctrl.markNoticesRead([notice.id]),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        if (!notice.read) ...[
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: tokens.primaryAccent,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                        ],
-                        Expanded(
-                          child: Text(
-                            notice.title,
-                            style: TextStyle(
-                              color: tokens.textPrimary,
-                              fontWeight: FontWeight.w700,
-                              fontSize: 15,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      notice.content,
-                      style: TextStyle(color: tokens.textSecondary, fontSize: 13.5, height: 1.45),
-                    ),
-                  ],
+                child: Text(
+                  isZh ? '暂无站点公告' : 'No site announcements.',
+                  style: TextStyle(color: tokens.textMuted),
                 ),
-              ),
-            ],
+              )
+            else
+              for (final MoeflowNotice notice in ctrl.notices) ...[
+                MoeflowPrismCard(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  isSelected: !notice.read,
+                  onTap: notice.read ? null : () => ctrl.markNoticesRead([notice.id]),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (!notice.read) ...[
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: tokens.primaryAccent,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          Expanded(
+                            child: Text(
+                              notice.title,
+                              style: TextStyle(
+                                color: tokens.textPrimary,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        notice.content,
+                        style: TextStyle(color: tokens.textSecondary, fontSize: 13.5, height: 1.45),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+          ],
         ],
       ),
     );

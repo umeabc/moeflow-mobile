@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -24,12 +25,16 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
   final TextEditingController _passwordCtrl = TextEditingController();
   final TextEditingController _captchaCtrl = TextEditingController();
   final TextEditingController _inviteCodeCtrl = TextEditingController();
+  final TextEditingController _emailVCodeCtrl = TextEditingController();
 
   bool _isRegisterTab = false;
   bool _obscurePassword = true;
   bool _probingServer = false;
   bool _submitting = false;
   bool _loadingCaptcha = false;
+  bool _sendingEmailCode = false;
+  int _emailCodeCooldown = 0;
+  Timer? _emailCooldownTimer;
 
   CaptchaChallenge? _captcha;
   Uint8List? _captchaBytes;
@@ -49,12 +54,14 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
 
   @override
   void dispose() {
+    _emailCooldownTimer?.cancel();
     _serverUrlCtrl.dispose();
     _emailCtrl.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
     _captchaCtrl.dispose();
     _inviteCodeCtrl.dispose();
+    _emailVCodeCtrl.dispose();
     super.dispose();
   }
 
@@ -146,6 +153,66 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     }
   }
 
+  Future<void> _sendEmailVCode() async {
+    final ctrl = MoeflowScope.read(context);
+    final isZh = ctrl.isZh;
+    if (_emailCtrl.text.trim().isEmpty) {
+      setState(() {
+        _errorBanner = isZh ? '请先输入注册邮箱' : 'Please enter your email first.';
+      });
+      return;
+    }
+    if (_captcha == null || _captchaCtrl.text.trim().isEmpty) {
+      setState(() {
+        _errorBanner = isZh
+            ? '请先加载并输入右侧图片验证码，再发送邮箱验证码'
+            : 'Please load and enter the image captcha before sending an email code.';
+      });
+      return;
+    }
+
+    setState(() {
+      _sendingEmailCode = true;
+      _errorBanner = null;
+    });
+    try {
+      final typedServer = _serverUrlCtrl.text.trim();
+      if (typedServer.isNotEmpty && typedServer != ctrl.serverConfig.origin) {
+        await ctrl.connectToServer(typedServer);
+      }
+      final waitSecs = await ctrl.api.sendConfirmEmailCode(
+        email: _emailCtrl.text,
+        captchaInfo: _captcha!.info,
+        captchaCode: _captchaCtrl.text,
+      );
+      if (!mounted) return;
+      _emailCooldownTimer?.cancel();
+      setState(() => _emailCodeCooldown = waitSecs);
+      _emailCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted || _emailCodeCooldown <= 1) {
+          timer.cancel();
+          if (mounted) setState(() => _emailCodeCooldown = 0);
+        } else {
+          setState(() => _emailCodeCooldown--);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(isZh ? '邮箱验证码已发送，请查收邮件' : 'Verification email sent.'),
+        ),
+      );
+    } on MoeflowApiException catch (e) {
+      if (mounted) {
+        setState(() => _errorBanner = e.message);
+        await _refreshCaptcha();
+      }
+    } catch (e) {
+      if (mounted) setState(() => _errorBanner = e.toString());
+    } finally {
+      if (mounted) setState(() => _sendingEmailCode = false);
+    }
+  }
+
   Future<void> _handleSubmit() async {
     final ctrl = MoeflowScope.read(context);
     final isZh = ctrl.isZh;
@@ -168,19 +235,38 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
       }
 
       if (_isRegisterTab) {
-        final invite = _inviteCodeCtrl.text.trim().toUpperCase();
-        if (invite.length != 8) {
-          throw MoeflowApiException(
-            message: isZh ? '请输入 8 位邀请码（必填）' : 'An 8-character invitation code is required.',
+        if (ctrl.isOriginalMoeflow) {
+          final vCode = _emailVCodeCtrl.text.trim();
+          if (vCode.isEmpty) {
+            await _refreshCaptcha();
+            throw MoeflowApiException(
+              message: isZh
+                  ? '该服务器为 MoeFlow 原版，请先发送并填写邮箱验证码'
+                  : 'Upstream MoeFlow detected: please send and enter the email verification code.',
+            );
+          }
+          final tok = await ctrl.api.registerWithEmailVCode(
+            email: _emailCtrl.text,
+            name: _usernameCtrl.text,
+            password: _passwordCtrl.text,
+            vCode: vCode,
           );
+          await ctrl.completeAuthentication(tok);
+        } else {
+          final invite = _inviteCodeCtrl.text.trim().toUpperCase();
+          if (invite.length != 8) {
+            throw MoeflowApiException(
+              message: isZh ? '请输入 8 位邀请码（必填）' : 'An 8-character invitation code is required.',
+            );
+          }
+          final tok = await ctrl.api.registerWithInvite(
+            email: _emailCtrl.text,
+            name: _usernameCtrl.text,
+            password: _passwordCtrl.text,
+            inviteCode: invite,
+          );
+          await ctrl.completeAuthentication(tok);
         }
-        final tok = await ctrl.api.registerWithInvite(
-          email: _emailCtrl.text,
-          name: _usernameCtrl.text,
-          password: _passwordCtrl.text,
-          inviteCode: invite,
-        );
-        await ctrl.completeAuthentication(tok);
       } else {
         final tok = await ctrl.api.login(
           email: _emailCtrl.text,
@@ -193,7 +279,7 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
     } on MoeflowApiException catch (e) {
       if (!mounted) return;
       setState(() => _errorBanner = e.message);
-      if (!_isRegisterTab) {
+      if (!_isRegisterTab || ctrl.isOriginalMoeflow) {
         await _refreshCaptcha();
       }
     } catch (e) {
@@ -400,7 +486,10 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                             const SizedBox(width: 4),
                             Expanded(
                               child: _CalmAuthSegmentTab(
-                                label: strings.t('auth.register'),
+                                key: const Key('auth_mode_register'),
+                                label: ctrl.isOriginalMoeflow
+                                    ? (isZh ? '邮箱验证码注册' : 'Email Sign Up')
+                                    : strings.t('auth.register'),
                                 selected: _isRegisterTab,
                                 onTap: () => setState(() {
                                   _isRegisterTab = true;
@@ -451,7 +540,7 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                       ),
                       const SizedBox(height: 12),
 
-                      // Username + Invite Code (Register only)
+                      // Username + (Invite Code on irohamod OR Email VCode on original MoeFlow)
                       if (_isRegisterTab) ...[
                         TextField(
                           key: const Key('auth_username_input'),
@@ -465,16 +554,47 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        TextField(
-                          key: const Key('auth_invite_input'),
-                          controller: _inviteCodeCtrl,
-                          textCapitalization: TextCapitalization.characters,
-                          decoration: InputDecoration(
-                            labelText: strings.t('auth.inviteCode'),
-                            prefixIcon: const Icon(Icons.confirmation_number_outlined),
+                        if (ctrl.isOriginalMoeflow) ...[
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  key: const Key('auth_vcode_input'),
+                                  controller: _emailVCodeCtrl,
+                                  decoration: InputDecoration(
+                                    labelText: isZh ? '邮箱验证码' : 'Email Verification Code',
+                                    prefixIcon: const Icon(Icons.mark_email_read_outlined),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                key: const Key('auth_send_vcode_btn'),
+                                onPressed:
+                                    (_sendingEmailCode || _emailCodeCooldown > 0)
+                                        ? null
+                                        : _sendEmailVCode,
+                                child: Text(
+                                  _emailCodeCooldown > 0
+                                      ? '${_emailCodeCooldown}s'
+                                      : (isZh ? '发送验证码' : 'Send Code'),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(height: 12),
+                          const SizedBox(height: 12),
+                        ] else ...[
+                          TextField(
+                            key: const Key('auth_invite_input'),
+                            controller: _inviteCodeCtrl,
+                            textCapitalization: TextCapitalization.characters,
+                            decoration: InputDecoration(
+                              labelText: strings.t('auth.inviteCode'),
+                              prefixIcon: const Icon(Icons.confirmation_number_outlined),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                       ],
 
                       // Password
@@ -497,8 +617,8 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
                         onSubmitted: (_) => _handleSubmit(),
                       ),
 
-                      // Captcha row (Login tab — always shown since LoginSchema requires captcha)
-                      if (!_isRegisterTab) ...[
+                      // Captcha row (Login tab + Original MoeFlow Register email-code guard)
+                      if (!_isRegisterTab || ctrl.isOriginalMoeflow) ...[
                         const SizedBox(height: 12),
                         Row(
                           children: [
@@ -597,6 +717,7 @@ class _ServerAndLoginScreenState extends State<ServerAndLoginScreen> {
 
 class _CalmAuthSegmentTab extends StatelessWidget {
   const _CalmAuthSegmentTab({
+    super.key,
     required this.label,
     required this.selected,
     required this.onTap,

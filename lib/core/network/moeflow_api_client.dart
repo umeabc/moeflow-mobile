@@ -149,15 +149,22 @@ class MoeflowApiClient {
     final proxyCfg = ServerUrlConfig.parse(rawUrl, directApiRoot: false);
     final directCfg = ServerUrlConfig.parse(rawUrl, directApiRoot: true);
 
+    Dio newProbeDio(String baseUrl) {
+      final probe = Dio(
+        BaseOptions(
+          baseUrl: baseUrl,
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 10),
+        ),
+      );
+      probe.transformer = _dio.transformer;
+      probe.httpClientAdapter = _dio.httpClientAdapter;
+      return probe;
+    }
+
     for (final candidate in [proxyCfg, if (directCfg.apiBaseUrl != proxyCfg.apiBaseUrl) directCfg]) {
       try {
-        final probeDio = Dio(
-          BaseOptions(
-            baseUrl: candidate.apiBaseUrl,
-            connectTimeout: const Duration(seconds: 8),
-            receiveTimeout: const Duration(seconds: 10),
-          ),
-        );
+        final probeDio = newProbeDio(candidate.apiBaseUrl);
         final flavorResp = await probeDio.get<dynamic>('/v1/site/flavor');
         if (flavorResp.data is Map) {
           var mascot = '';
@@ -182,29 +189,42 @@ class MoeflowApiClient {
       }
     }
 
-    // Fallback check against standard /v1/languages for older MoeFlow deployments
-    try {
-      final probeDio = Dio(
-        BaseOptions(
-          baseUrl: proxyCfg.apiBaseUrl,
-          connectTimeout: const Duration(seconds: 8),
-          receiveTimeout: const Duration(seconds: 10),
-        ),
-      );
-      final langResp = await probeDio.get<dynamic>('/v1/languages');
-      if (langResp.data is List) {
-        return (
-          proxyCfg,
-          const SiteFlavorInfo(flavor: 'moeflow', name: 'MoeFlow', version: '1.x'),
-        );
+    // Fallback check against standard /v1/languages for original MoeFlow (moeflow-com/moeflow)
+    DioException? lastError;
+    for (final candidate in [proxyCfg, if (directCfg.apiBaseUrl != proxyCfg.apiBaseUrl) directCfg]) {
+      try {
+        final probeDio = newProbeDio(candidate.apiBaseUrl);
+        final langResp = await probeDio.get<dynamic>('/v1/languages');
+        if (langResp.data is List) {
+          return (
+            candidate,
+            const SiteFlavorInfo(flavor: 'moeflow', name: 'MoeFlow', version: '1.x'),
+          );
+        }
+      } on DioException catch (e) {
+        lastError = e;
       }
-    } on DioException catch (e) {
-      throw MoeflowApiException.fromDioException(e);
+    }
+    if (lastError != null) {
+      throw MoeflowApiException.fromDioException(lastError);
     }
 
     throw const MoeflowApiException(
       message: 'Could not verify a MoeFlow /v1 API at this URL.',
     );
+  }
+
+  /// Detects server flavor on an already configured connection (`/v1/site/flavor`),
+  /// falling back to `flavor: 'moeflow'` when the server lacks the irohamod endpoint.
+  Future<SiteFlavorInfo> detectSiteFlavor() async {
+    try {
+      final resp = await _dio.get<dynamic>('/v1/site/flavor');
+      if (resp.data is Map) {
+        final info = SiteFlavorInfo.fromJson(Map<String, dynamic>.from(resp.data as Map));
+        if (info.isIrohaMod) return info;
+      }
+    } catch (_) {}
+    return const SiteFlavorInfo(flavor: 'moeflow', name: 'MoeFlow', version: '1.x');
   }
 
   Future<Map<String, String>> getCustomMessages(String localeCode) => _guard(() async {
@@ -300,6 +320,47 @@ class MoeflowApiClient {
             'name': name.trim(),
             'password': password,
             'invite_code': inviteCode.trim().toUpperCase(),
+          },
+        );
+        final tok = (resp.data as Map)['token']?.toString() ?? '';
+        updateConnection(token: tok);
+        return tok;
+      });
+
+  /// Original MoeFlow (`moeflow-com/moeflow`): sends email verification code
+  /// via `POST /v1/confirm-email-codes` guarded by image captcha.
+  Future<int> sendConfirmEmailCode({
+    required String email,
+    required String captchaInfo,
+    required String captchaCode,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.post<dynamic>(
+          '/v1/confirm-email-codes',
+          data: {
+            'email': email.trim(),
+            'captcha_info': captchaInfo,
+            'captcha': captchaCode.trim(),
+          },
+        );
+        return (resp.data is Map ? (resp.data as Map)['wait'] as num? : null)?.toInt() ?? 60;
+      });
+
+  /// Original MoeFlow (`moeflow-com/moeflow`): registers with email `v_code`.
+  Future<String> registerWithEmailVCode({
+    required String email,
+    required String name,
+    required String password,
+    required String vCode,
+  }) =>
+      _guard(() async {
+        final resp = await _dio.post<dynamic>(
+          '/v1/users',
+          data: {
+            'email': email.trim(),
+            'name': name.trim(),
+            'password': password,
+            'v_code': vCode.trim(),
           },
         );
         final tok = (resp.data as Map)['token']?.toString() ?? '';
@@ -535,6 +596,7 @@ class MoeflowApiClient {
     int allowApplyType = 3,
     int applicationCheckType = 1,
     String? labelplusTxt,
+    bool includeIrohaFields = true,
   }) =>
       _guard(() async {
         final resp = await _dio.post<dynamic>(
@@ -545,8 +607,10 @@ class MoeflowApiClient {
             'project_set': projectSetId,
             'source_language': sourceLanguageCode,
             'target_languages': targetLanguageCodes,
-            'with_proofread': withProofread,
-            'with_author': withAuthor,
+            if (includeIrohaFields) ...{
+              'with_proofread': withProofread,
+              'with_author': withAuthor,
+            },
             'default_role': defaultRoleId,
             'allow_apply_type': allowApplyType,
             'application_check_type': applicationCheckType,
@@ -825,14 +889,17 @@ class MoeflowApiClient {
     required String typesetter, // "" means skip marking typesetter
     bool onlyFillEmptyTypesetter = true,
     List<String>? fileIdsInclude,
+    bool includeTypesetterFields = true,
   }) =>
       _guard(() async {
         final resp = await _dio.post<dynamic>(
           '/v1/projects/$projectId/targets/$targetId/outputs',
           data: {
             'type': type,
-            'typesetter': typesetter.trim(),
-            'only_fill_empty_typesetter': onlyFillEmptyTypesetter,
+            if (includeTypesetterFields) ...{
+              'typesetter': typesetter.trim(),
+              'only_fill_empty_typesetter': onlyFillEmptyTypesetter,
+            },
             if (fileIdsInclude != null && fileIdsInclude.isNotEmpty)
               'file_ids_include': fileIdsInclude,
           },

@@ -33,8 +33,8 @@ class FileCardWidget extends StatelessWidget {
     final isAdmin = ctrl.currentUser?.admin == true;
     final canEditTlPr = project.canEditTranslatorOrProofreader(isSiteAdmin: isAdmin);
     final canEditTs = project.canEditTypesetter(isSiteAdmin: isAdmin);
-    final canEditAu = project.canEditOriginalAuthor(isSiteAdmin: isAdmin);
-    final canUndo = project.canUndoCompletion(isSiteAdmin: isAdmin);
+    final canEditAu = ctrl.isIrohaMod && project.canEditOriginalAuthor(isSiteAdmin: isAdmin);
+    final canUndo = ctrl.isIrohaMod && project.canUndoCompletion(isSiteAdmin: isAdmin);
     final isZh = ctrl.isZh;
     final myName = ctrl.currentUser?.name ?? '';
 
@@ -413,7 +413,7 @@ class FileCardWidget extends StatelessWidget {
 
     final canEditAnyRole = project.canEditTranslatorOrProofreader(isSiteAdmin: isAdmin) ||
         project.canEditTypesetter(isSiteAdmin: isAdmin) ||
-        project.canEditOriginalAuthor(isSiteAdmin: isAdmin);
+        (ctrl.isIrohaMod && project.canEditOriginalAuthor(isSiteAdmin: isAdmin));
 
     final resolvedCover =
         (!file.isGeneratingCover && file.coverUrl.isNotEmpty) ? ctrl.api.resolveUrl(file.coverUrl) : '';
@@ -543,7 +543,8 @@ class FileCardWidget extends StatelessWidget {
                                 value: 'roles',
                                 child: Text(isZh ? '编辑署名 / 撤回完成' : 'Edit Credits / Undo'),
                               ),
-                            if (project.isWorking &&
+                            if (ctrl.isIrohaMod &&
+                                project.isWorking &&
                                 project.can(MoeflowPermissions.renameFile, isSiteAdmin: isAdmin))
                               PopupMenuItem(
                                 value: 'rename',

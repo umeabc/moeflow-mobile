@@ -218,8 +218,13 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     Size renderedRectSize,
     Offset renderedTopLeft, {
     int? forcePositionType,
+    bool allowPanSelectAsInside = false,
   }) async {
-    if (forcePositionType == null && _canvasTool == _CanvasTool.panSelect) return;
+    if (forcePositionType == null &&
+        _canvasTool == _CanvasTool.panSelect &&
+        !allowPanSelectAsInside) {
+      return;
+    }
     final ctrl = MoeflowScope.read(context);
     final isAdmin = ctrl.currentUser?.admin == true;
     if (!widget.project.isWorking ||
@@ -534,12 +539,53 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
     }
   }
 
-  void _stepMarker(int delta) {
+  void _stepMarker(int delta, {bool wrap = false, bool keepTextFocus = false}) {
     final list = _textSources;
     if (list.isEmpty) return;
     final currIdx = list.indexWhere((s) => s.id == _selectedSourceId);
-    final nextIdx = currIdx < 0 ? 0 : (currIdx + delta).clamp(0, list.length - 1);
+    int nextIdx;
+    if (currIdx < 0) {
+      nextIdx = delta >= 0 ? 0 : list.length - 1;
+    } else if (wrap) {
+      nextIdx = (currIdx + delta) % list.length;
+      if (nextIdx < 0) nextIdx += list.length;
+    } else {
+      nextIdx = (currIdx + delta).clamp(0, list.length - 1);
+    }
+    final wasTransFocused = _myTransFocus.hasFocus;
+    final wasProofFocused = _proofreadFocus.hasFocus;
     _selectSource(list[nextIdx]);
+    if (keepTextFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (wasProofFocused) {
+          _proofreadFocus.requestFocus();
+        } else if (wasTransFocused) {
+          _myTransFocus.requestFocus();
+        }
+      });
+    }
+  }
+
+  KeyEventResult _handleEditorTabKey(FocusNode node, KeyEvent event) {
+    if (!mounted) return KeyEventResult.ignored;
+    final size = MediaQuery.sizeOf(context);
+    final isWideLandscape = size.width >= 760 && size.width > size.height;
+    if (!isWideLandscape) return KeyEventResult.ignored;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    if (event.logicalKey != LogicalKeyboardKey.tab) {
+      return KeyEventResult.ignored;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed) {
+      return KeyEventResult.ignored;
+    }
+    final reverse = HardwareKeyboard.instance.isShiftPressed;
+    _stepMarker(reverse ? -1 : 1, wrap: true, keepTextFocus: true);
+    return KeyEventResult.handled;
   }
 
   @override
@@ -571,6 +617,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
       },
       child: Focus(
         autofocus: true,
+        onKeyEvent: _handleEditorTabKey,
         child: Scaffold(
           appBar: isWideLandscape
               ? null
@@ -1104,10 +1151,17 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                                const Spacer(),
-                                Text(
-                                  isZh ? '右键画布可直接标框外' : 'Right-click canvas = Out',
-                                  style: TextStyle(color: tokens.textMuted, fontSize: 11),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    isZh
+                                        ? '左键框内 · 右键框外 · Tab切'
+                                        : 'L:+In · R:+Out · Tab',
+                                    textAlign: TextAlign.right,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(color: tokens.textMuted, fontSize: 11),
+                                  ),
                                 ),
                               ],
                             ),
@@ -1295,8 +1349,14 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                         _canvasTool == _CanvasTool.panSelect && _draggingSourceId == null,
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
-                      onTapUp: _canvasTool != _CanvasTool.panSelect
-                          ? (details) => _handleCanvasTapUp(details, destSize, topLeft)
+                      onTapUp: (isDesktopCanvas && canAddLabel) ||
+                              _canvasTool != _CanvasTool.panSelect
+                          ? (details) => _handleCanvasTapUp(
+                                details,
+                                destSize,
+                                topLeft,
+                                allowPanSelectAsInside: isDesktopCanvas,
+                              )
                           : null,
                       onSecondaryTapUp: canAddLabel
                           ? (details) =>

@@ -102,6 +102,7 @@ class _ExportDrawerSheetState extends State<ExportDrawerSheet> {
         typesetter: _typesetterCtrl.text,
         onlyFillEmptyTypesetter: _onlyFillEmptyTypesetter,
         fileIdsInclude: widget.selectedFileIds,
+        includeTypesetterFields: ctrl.isIrohaMod,
       );
       await _loadOutputs();
     } catch (e) {
@@ -154,50 +155,52 @@ class _ExportDrawerSheetState extends State<ExportDrawerSheet> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      isZh ? '导出前标记嵌字者' : 'Mark Typesetter Before Export',
-                      style: TextStyle(
-                        color: tokens.textPrimary,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                    if (ctrl.isIrohaMod) ...[
+                      Text(
+                        isZh ? '导出前标记嵌字者' : 'Mark Typesetter Before Export',
+                        style: TextStyle(
+                          color: tokens.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      isZh
-                          ? '默认填入当前用户名；留空则不修改页稿嵌字署名。若项目含 {嵌字} 作者模板将同步重渲染第 3 组。'
-                          : 'Defaults to your username; leave blank to keep existing typesetter credits.',
-                      style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _typesetterCtrl,
-                      decoration: InputDecoration(
-                        labelText: isZh ? '嵌字负责人（可留空）' : 'Typesetter (optional)',
-                        isDense: true,
-                        suffixIcon: _typesetterCtrl.text.isNotEmpty
-                            ? IconButton(
-                                onPressed: () => setState(() => _typesetterCtrl.clear()),
-                                icon: const Icon(Icons.clear_rounded, size: 17),
-                              )
-                            : null,
+                      const SizedBox(height: 4),
+                      Text(
+                        isZh
+                            ? '默认填入当前用户名；留空则不修改页稿嵌字署名。若项目含 {嵌字} 作者模板将同步重渲染第 3 组。'
+                            : 'Defaults to your username; leave blank to keep existing typesetter credits.',
+                        style: TextStyle(color: tokens.textMuted, fontSize: 11.5),
                       ),
-                      onChanged: (_) => setState(() {}),
-                    ),
-                    CheckboxListTile(
-                      value: _onlyFillEmptyTypesetter,
-                      contentPadding: EdgeInsets.zero,
-                      dense: true,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: Text(
-                        isZh ? '仅填写尚未标记嵌字者的空白图片' : 'Only fill pages with empty typesetter',
-                        style: const TextStyle(fontSize: 12.5),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _typesetterCtrl,
+                        decoration: InputDecoration(
+                          labelText: isZh ? '嵌字负责人（可留空）' : 'Typesetter (optional)',
+                          isDense: true,
+                          suffixIcon: _typesetterCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  onPressed: () => setState(() => _typesetterCtrl.clear()),
+                                  icon: const Icon(Icons.clear_rounded, size: 17),
+                                )
+                              : null,
+                        ),
+                        onChanged: (_) => setState(() {}),
                       ),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _onlyFillEmptyTypesetter = v);
-                      },
-                    ),
-                    const SizedBox(height: 8),
+                      CheckboxListTile(
+                        value: _onlyFillEmptyTypesetter,
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: Text(
+                          isZh ? '仅填写尚未标记嵌字者的空白图片' : 'Only fill pages with empty typesetter',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _onlyFillEmptyTypesetter = v);
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     SegmentedButton<int>(
                       segments: [
                         ButtonSegment<int>(

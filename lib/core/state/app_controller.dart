@@ -31,6 +31,8 @@ class MoeflowAppController extends ChangeNotifier {
   static const String _kServerApiBaseKey = 'moeflow.server_api_base';
   static const String _kRecentServersKey = 'moeflow.recent_servers';
   static const String _kAuthTokenKey = 'moeflow.auth_token';
+  static const String _kSiteFlavorKey = 'moeflow.site_flavor';
+  static const String _kSiteNameKey = 'moeflow.site_name';
   static const String _kPaletteKey = 'moeflow.palette';
   static const String _kThemeModeKey = 'moeflow.theme_mode';
   static const String _kLocaleKey = 'moeflow.locale';
@@ -72,6 +74,8 @@ class MoeflowAppController extends ChangeNotifier {
   bool get isAuthenticated => _token != null && _token!.isNotEmpty && _currentUser != null;
   MoeflowUser? get currentUser => _currentUser;
   SiteFlavorInfo? get siteFlavor => _siteFlavor;
+  bool get isIrohaMod => _siteFlavor == null || _siteFlavor!.isIrohaMod;
+  bool get isOriginalMoeflow => _siteFlavor != null && !_siteFlavor!.isIrohaMod;
   Map<String, String> get customMessages => _customMessages;
   List<MoeflowLanguage> get languages => _languages;
   List<MoeflowRole> get teamRoles => _teamRoles;
@@ -93,6 +97,14 @@ class MoeflowAppController extends ChangeNotifier {
     }
 
     _token = _prefs.getString(_kAuthTokenKey);
+    final savedFlavor = _prefs.getString(_kSiteFlavorKey);
+    if (savedFlavor != null && savedFlavor.isNotEmpty) {
+      _siteFlavor = SiteFlavorInfo(
+        flavor: savedFlavor,
+        name: _prefs.getString(_kSiteNameKey) ?? 'MoeFlow',
+        version: '',
+      );
+    }
 
     final rawPalette = _prefs.getString(_kPaletteKey);
     _palette = MoeflowPaletteId.fromStorageKey(rawPalette);
@@ -153,8 +165,8 @@ class MoeflowAppController extends ChangeNotifier {
     notifyListeners();
     try {
       _currentUser = await _apiClient.getCurrentUser();
+      await _refreshSitePublicMetadata();
       await Future.wait([
-        _refreshSitePublicMetadata(),
         _loadMetadataCatalogs(),
         refreshNotices(),
       ]);
@@ -192,6 +204,8 @@ class MoeflowAppController extends ChangeNotifier {
 
     await _prefs.setString(_kServerOriginKey, resolvedCfg.origin);
     await _prefs.setString(_kServerApiBaseKey, resolvedCfg.apiBaseUrl);
+    await _prefs.setString(_kSiteFlavorKey, info.flavor);
+    await _prefs.setString(_kSiteNameKey, info.name);
 
     final updatedRecents = <String>[
       resolvedCfg.origin,
@@ -207,8 +221,18 @@ class MoeflowAppController extends ChangeNotifier {
 
   Future<void> _refreshSitePublicMetadata() async {
     try {
-      _customMessages = await _apiClient.getCustomMessages(_localeCode);
+      final detected = await _apiClient.detectSiteFlavor();
+      _siteFlavor = detected;
+      await _prefs.setString(_kSiteFlavorKey, detected.flavor);
+      await _prefs.setString(_kSiteNameKey, detected.name);
     } catch (_) {}
+    if (isIrohaMod) {
+      try {
+        _customMessages = await _apiClient.getCustomMessages(_localeCode);
+      } catch (_) {}
+    } else {
+      _customMessages = const {};
+    }
     try {
       _languages = await _apiClient.getLanguages();
     } catch (_) {}
@@ -251,7 +275,7 @@ class MoeflowAppController extends ChangeNotifier {
   }
 
   Future<void> refreshNotices() async {
-    if (_token == null || _token!.isEmpty) return;
+    if (_token == null || _token!.isEmpty || !isIrohaMod) return;
     try {
       _notices = await _apiClient.getNotices();
       notifyListeners();

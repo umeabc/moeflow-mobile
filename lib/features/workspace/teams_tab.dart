@@ -1041,6 +1041,7 @@ class _CreateFourModeProjectSheetState extends State<_CreateFourModeProjectSheet
         withAuthor: _withAuthor,
         defaultRoleId: _defaultRoleId,
         labelplusTxt: _labelPlusCtrl.text,
+        includeIrohaFields: ctrl.isIrohaMod,
       );
       if (mounted) Navigator.of(context).pop(proj);
     } catch (e) {
@@ -1082,18 +1083,21 @@ class _CreateFourModeProjectSheetState extends State<_CreateFourModeProjectSheet
                     ),
                   ),
                 ),
-                ProjectModeBadge(
-                  withProofread: _withProofread,
-                  withAuthor: _withAuthor,
-                  localeCode: ctrl.localeCode,
-                ),
+                if (ctrl.isIrohaMod)
+                  ProjectModeBadge(
+                    withProofread: _withProofread,
+                    withAuthor: _withAuthor,
+                    localeCode: ctrl.localeCode,
+                  ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              mode.fullLabel(ctrl.localeCode),
-              style: TextStyle(color: tokens.textSecondary, fontSize: 13),
-            ),
+            if (ctrl.isIrohaMod) ...[
+              const SizedBox(height: 6),
+              Text(
+                mode.fullLabel(ctrl.localeCode),
+                style: TextStyle(color: tokens.textSecondary, fontSize: 13),
+              ),
+            ],
             const SizedBox(height: 14),
 
             if (_error != null) ...[
@@ -1101,37 +1105,39 @@ class _CreateFourModeProjectSheetState extends State<_CreateFourModeProjectSheet
               const SizedBox(height: 10),
             ],
 
-            // Dual Check Cards for 4-Mode Workflow Selection
-            Row(
-              children: [
-                Expanded(
-                  child: _ModeCheckCard(
-                    title: isZh ? '启用校对' : 'Proofreading',
-                    subtitle: isZh ? '包含校对工序与采纳' : 'Include PR stage',
-                    checked: _withProofread,
-                    onChanged: (v) {
-                      setState(() {
-                        _withProofread = v;
-                        if (!_withProofread &&
-                            !_availableDefaultRoles.any((r) => r.id == _defaultRoleId)) {
-                          _defaultRoleId = _availableDefaultRoles.firstOrNull?.id ?? '';
-                        }
-                      });
-                    },
+            // Dual Check Cards for 4-Mode Workflow Selection (irohamod only)
+            if (ctrl.isIrohaMod) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: _ModeCheckCard(
+                      title: isZh ? '启用校对' : 'Proofreading',
+                      subtitle: isZh ? '包含校对工序与采纳' : 'Include PR stage',
+                      checked: _withProofread,
+                      onChanged: (v) {
+                        setState(() {
+                          _withProofread = v;
+                          if (!_withProofread &&
+                              !_availableDefaultRoles.any((r) => r.id == _defaultRoleId)) {
+                            _defaultRoleId = _availableDefaultRoles.firstOrNull?.id ?? '';
+                          }
+                        });
+                      },
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _ModeCheckCard(
-                    title: isZh ? '启用原作者' : 'Author Credit',
-                    subtitle: isZh ? '支持原作者与署名标号' : 'Group 3 author label',
-                    checked: _withAuthor,
-                    onChanged: (v) => setState(() => _withAuthor = v),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _ModeCheckCard(
+                      title: isZh ? '启用原作者' : 'Author Credit',
+                      subtitle: isZh ? '支持原作者与署名标号' : 'Group 3 author label',
+                      checked: _withAuthor,
+                      onChanged: (v) => setState(() => _withAuthor = v),
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ],
 
             TextField(
               controller: _nameCtrl,

@@ -68,6 +68,21 @@ class _GlobalSearchTabState extends State<GlobalSearchTab> {
     final tokens = MoeflowThemeTokens.of(context);
     final isZh = ctrl.isZh;
 
+    if (!ctrl.isIrohaMod) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(isZh ? '跨团队文件检索' : 'Cross-Team File Search'),
+        ),
+        body: MoeflowEmptyOrErrorView(
+          icon: Icons.travel_explore_rounded,
+          title: isZh ? '原版 MoeFlow 暂不支持跨团队检索' : 'Not Supported on Original MoeFlow',
+          message: isZh
+              ? '当前服务器为原版 MoeFlow，全局跨团队文件搜索为 irohamod 扩展功能；请在「团队」页进入具体项目查看页稿。'
+              : 'Global cross-team file search requires an irohamod server. Please open a team and project under Teams.',
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(isZh ? '跨团队文件检索' : 'Cross-Team File Search'),

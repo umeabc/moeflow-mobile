@@ -93,10 +93,19 @@ class _AdminConsoleScreenState extends State<AdminConsoleScreen> {
 
     final screenSize = MediaQuery.sizeOf(context);
     final isWideLandscape = screenSize.width >= 760 && screenSize.width > screenSize.height;
+    final availableSections = ctrl.isIrohaMod
+        ? _AdminSection.values
+        : const [
+            _AdminSection.users,
+            _AdminSection.moderation,
+            _AdminSection.siteSettings,
+          ];
+    final activeSection =
+        availableSections.contains(_section) ? _section : availableSections.first;
 
     final bodyPane = KeyedSubtree(
-      key: ValueKey(_section),
-      child: switch (_section) {
+      key: ValueKey(activeSection),
+      child: switch (activeSection) {
         _AdminSection.overview => _AdminOverviewPane(
             onNavigate: (next) => setState(() => _section = next),
           ),
@@ -119,8 +128,8 @@ class _AdminConsoleScreenState extends State<AdminConsoleScreen> {
             const SizedBox(width: 8),
             Text(
               isZh
-                  ? '管理后台 · ${_sectionLabel(_section, isZh)}'
-                  : 'Admin Console · ${_sectionLabel(_section, isZh)}',
+                  ? '管理后台 · ${_sectionLabel(activeSection, isZh)}'
+                  : 'Admin Console · ${_sectionLabel(activeSection, isZh)}',
             ),
           ],
         ),
@@ -135,7 +144,7 @@ class _AdminConsoleScreenState extends State<AdminConsoleScreen> {
                     child: ListView(
                     padding: const EdgeInsets.all(10),
                     children: [
-                      for (final sec in _AdminSection.values)
+                      for (final sec in availableSections)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 4),
                           child: ListTile(
@@ -143,24 +152,24 @@ class _AdminConsoleScreenState extends State<AdminConsoleScreen> {
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            selected: _section == sec,
+                            selected: activeSection == sec,
                             selectedTileColor: tokens.componentSelected,
                             leading: Icon(
                               _sectionIcon(sec),
                               size: 19,
-                              color: _section == sec
+                              color: activeSection == sec
                                   ? tokens.primaryAccent
                                   : tokens.textSecondary,
                             ),
                             title: Text(
                               _sectionLabel(sec, isZh),
                               style: TextStyle(
-                                color: _section == sec
+                                color: activeSection == sec
                                     ? tokens.textPrimary
                                     : tokens.textSecondary,
                                 fontSize: 13.5,
                                 fontWeight:
-                                    _section == sec ? FontWeight.w700 : FontWeight.w500,
+                                    activeSection == sec ? FontWeight.w700 : FontWeight.w500,
                               ),
                             ),
                             onTap: () => setState(() => _section = sec),
@@ -181,13 +190,13 @@ class _AdminConsoleScreenState extends State<AdminConsoleScreen> {
                   child: ListView.separated(
                     scrollDirection: Axis.horizontal,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    itemCount: _AdminSection.values.length,
+                    itemCount: availableSections.length,
                     separatorBuilder: (_, _) => const SizedBox(width: 6),
                     itemBuilder: (_, idx) {
-                      final sec = _AdminSection.values[idx];
+                      final sec = availableSections[idx];
                       return ChoiceChip(
                         label: Text(_sectionLabel(sec, isZh)),
-                        selected: _section == sec,
+                        selected: activeSection == sec,
                         onSelected: (_) => setState(() => _section = sec),
                       );
                     },

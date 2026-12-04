@@ -1,8 +1,9 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:moeflow_mobile/app.dart';
@@ -27,11 +28,18 @@ Future<void> _pumpAsyncCycles(WidgetTester tester, {int cycles = 4}) async {
 
 /// In-memory Dio adapter for deterministic offline widget & client testing.
 class _FakeMoeflowAdapter implements HttpClientAdapter {
-  _FakeMoeflowAdapter({this.isAdminUser = false});
+  _FakeMoeflowAdapter({
+    this.isAdminUser = false,
+    this.originalMoeflow = false,
+    this.sourceCount = 1,
+  });
 
   final bool isAdminUser;
+  final bool originalMoeflow;
+  final int sourceCount;
   int requestCount = 0;
   final List<Map<String, dynamic>> markerMoveEdits = [];
+  final List<Map<String, dynamic>> createdSources = [];
 
   @override
   void close({bool force = false}) {}
@@ -93,6 +101,9 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
 
     dynamic payload;
     if (path.endsWith('/v1/site/flavor')) {
+      if (originalMoeflow) {
+        return ResponseBody.fromString('{"message": "Not Found"}', 404, headers: headers);
+      }
       payload = {'flavor': 'irohamod', 'name': 'MoeFlow Test', 'version': '1.1.8'};
     } else if (path.endsWith('/v1/site/custom-messages')) {
       payload = {
@@ -205,6 +216,21 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
       payload = [sampleFile];
     } else if (path.endsWith('/v1/files/f_1')) {
       payload = sampleFile;
+    } else if (path.endsWith('/v1/files/f_1/sources') && options.method == 'POST') {
+      final data = options.data is Map
+          ? Map<String, dynamic>.from(options.data as Map)
+          : <String, dynamic>{};
+      createdSources.add(data);
+      payload = {
+        'id': 's_new_${createdSources.length}',
+        'x': data['x'] ?? 0.5,
+        'y': data['y'] ?? 0.5,
+        'rank': 10 + createdSources.length,
+        'position_type': data['position_type'] ?? 1,
+        'kind': 'text',
+        'content': '',
+        'translations': <dynamic>[],
+      };
     } else if (path.endsWith('/v1/files/f_1/sources')) {
       payload = [
         {
@@ -215,8 +241,39 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
           'position_type': 1,
           'kind': 'text',
           'content': '先生、おはよう！',
+          'my_translation': sourceCount >= 2
+              ? {
+                  'id': 'tr_1',
+                  'target_id': 'tgt_1',
+                  'user_id': 'u_1',
+                  'content': '第一条译文',
+                  'proofread_content': '',
+                  'selected': true,
+                  'checked': false,
+                }
+              : null,
           'translations': <dynamic>[],
         },
+        if (sourceCount >= 2)
+          {
+            'id': 's_2',
+            'x': 0.72,
+            'y': 0.65,
+            'rank': 2,
+            'position_type': 2,
+            'kind': 'text',
+            'content': 'おはようございます！',
+            'my_translation': {
+              'id': 'tr_2',
+              'target_id': 'tgt_1',
+              'user_id': 'u_1',
+              'content': '第二条译文',
+              'proofread_content': '',
+              'selected': true,
+              'checked': false,
+            },
+            'translations': <dynamic>[],
+          },
       ];
     } else if (path.endsWith('/v1/sources/s_1') && options.method == 'PUT') {
       if (options.data is Map) {
@@ -633,6 +690,161 @@ void main() {
       final lastEdit = adapter.markerMoveEdits.last;
       expect((lastEdit['x'] as num).toDouble(), greaterThan(0.5));
       expect((lastEdit['y'] as num).toDouble(), greaterThan(0.5));
+    });
+
+    testWidgets('Original MoeFlow server falls back cleanly and uses email v_code registration',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://orig.moeflow.local',
+        'moeflow.server_api_base': 'http://orig.moeflow.local/api',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter(originalMoeflow: true);
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://orig.moeflow.local'),
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+      await tester.runAsync(() => controller.connectToServer('http://orig.moeflow.local'));
+
+      expect(controller.isOriginalMoeflow, isTrue);
+      expect(controller.isIrohaMod, isFalse);
+
+      await tester.pumpWidget(MoeflowMobileApp(controller: controller));
+      await _pumpAsyncCycles(tester);
+
+      // Switch Auth screen to Register tab
+      await tester.tap(find.byKey(const Key('auth_mode_register')));
+      await _pumpAsyncCycles(tester, cycles: 2);
+
+      // Original MoeFlow exposes email verification code controls instead of invite code
+      expect(find.byKey(const Key('auth_vcode_input')), findsOneWidget);
+      expect(find.byKey(const Key('auth_send_vcode_btn')), findsOneWidget);
+    });
+
+    testWidgets(
+        'PC MangaEditorScreen cycles markers on Tab and creates +in/+out on left/right click; mobile preserves tap guard',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter(sourceCount: 2);
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final project = MoeflowProject.fromJson({
+        'id': 'p_1',
+        'name': 'PC Hotkey Test',
+        'status': 0,
+        'with_proofread': true,
+        'role': {
+          'id': 'r_1',
+          'name': '管理员',
+          'level': 400,
+          'system': true,
+          'system_code': 'admin',
+          'permissions': [
+            {'id': 1080, 'name': '添加标号'},
+            {'id': 1090, 'name': '移动标号'},
+            {'id': 1110, 'name': '添加翻译'},
+          ],
+        },
+      });
+      final target = MoeflowTarget.fromJson({
+        'id': 'tgt_1',
+        'language': {
+          'id': 'lang_zh',
+          'code': 'zh-CN',
+          'en_name': 'Simplified Chinese',
+          'lo_name': '简体中文',
+          'i18n_name': '简体中文',
+        },
+      });
+      final file = MoeflowFile.fromJson({'id': 'f_1', 'name': '001.png', 'type': 2, 'url': ''});
+
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            locale: controller.flutterLocale,
+            supportedLocales: const [
+              Locale('zh', 'CN'),
+              Locale('en', 'US'),
+            ],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: MangaEditorScreen(
+              project: project,
+              target: target,
+              initialFile: file,
+              projectImages: [file],
+            ),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester);
+
+      // Initially marker #1 is selected; pressing Tab in PC mode cycles #1 -> #2 -> #1
+      final transFieldFinder = find.byType(TextField).first;
+      await tester.tap(transFieldFinder);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(tester.widget<TextField>(transFieldFinder).controller?.text, '第一条译文');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(tester.widget<TextField>(transFieldFinder).controller?.text, '第二条译文');
+      expect(tester.widget<TextField>(transFieldFinder).focusNode?.hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(tester.widget<TextField>(transFieldFinder).controller?.text, '第一条译文');
+
+      // Left-click empty canvas area inside the image rect in default Pan mode adds +in (position_type = 1)
+      final canvasFinder = find.byType(InteractiveViewer);
+      final canvasCenter = tester.getCenter(canvasFinder);
+      final emptySpot1 = canvasCenter + const Offset(-90, -150);
+      await tester.tapAt(emptySpot1);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(adapter.createdSources, hasLength(1));
+      expect(adapter.createdSources.last['position_type'], 1);
+
+      // Right-click empty canvas area inside the image rect adds +out (position_type = 2)
+      final emptySpot2 = canvasCenter + const Offset(90, -150);
+      await tester.tapAt(emptySpot2, buttons: kSecondaryMouseButton);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(adapter.createdSources, hasLength(2));
+      expect(adapter.createdSources.last['position_type'], 2);
+
+      // Mobile portrait layout must NOT create markers when tapping in Pan mode
+      tester.view.physicalSize = const Size(390, 844);
+      await _pumpAsyncCycles(tester, cycles: 2);
+      final mobileCanvasCenter = tester.getCenter(find.byType(InteractiveViewer));
+      await tester.tapAt(mobileCanvasCenter + const Offset(-40, -60));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(adapter.createdSources, hasLength(2));
     });
   });
 }
