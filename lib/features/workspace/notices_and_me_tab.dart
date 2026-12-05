@@ -125,6 +125,8 @@ class _NoticesAndMeTabState extends State<NoticesAndMeTab> {
       _updateError = null;
     });
     try {
+      final ctrl = MoeflowScope.read(context);
+      _updateService.updateHttpProxy(ctrl.httpProxy);
       final result = await _updateService.checkForUpdate();
       if (!mounted) return;
       setState(() => _updateResult = result);

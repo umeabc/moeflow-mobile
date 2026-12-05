@@ -1,7 +1,5 @@
-import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
-import 'package:dio/io.dart';
 import '../models/moeflow_models.dart';
 import 'http_proxy_config.dart';
 import 'moeflow_api_exception.dart';
@@ -91,30 +89,7 @@ class MoeflowApiClient {
   }
 
   void _applyHttpProxyToDio(HttpProxyConfig config) {
-    final prev = _dio.httpClientAdapter;
-    if (prev is IOHttpClientAdapter) {
-      prev.close(force: true);
-    }
-    _dio.httpClientAdapter = IOHttpClientAdapter(
-      createHttpClient: () {
-        final client = HttpClient();
-        if (config.isEnabled) {
-          client.findProxy = (_) => config.findProxyDirective;
-          if (config.hasCredentials) {
-            client.addProxyCredentials(
-              config.host,
-              config.port,
-              '',
-              HttpClientBasicCredentials(
-                config.username!,
-                config.password ?? '',
-              ),
-            );
-          }
-        }
-        return client;
-      },
-    );
+    HttpProxyConfig.configureDio(_dio, config);
   }
 
   void updateConnection({

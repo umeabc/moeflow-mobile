@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/moeflow_models.dart';
+import '../../core/network/moeflow_image_cache.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
@@ -932,7 +933,11 @@ class _AdminModerationPaneState extends State<_AdminModerationPane> {
                                       top: Radius.circular(10),
                                     ),
                                     child: imgUrl.isNotEmpty
-                                        ? CachedNetworkImage(imageUrl: imgUrl, fit: BoxFit.cover)
+                                        ? CachedNetworkImage(
+                                            cacheManager: MoeflowImageCacheManager.instance,
+                                            imageUrl: imgUrl,
+                                            fit: BoxFit.cover,
+                                          )
                                         : Center(
                                             child: Icon(
                                               Icons.image_not_supported_outlined,

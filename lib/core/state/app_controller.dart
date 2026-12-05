@@ -9,6 +9,7 @@ import '../models/moeflow_models.dart';
 import '../network/ai_translate_service.dart';
 import '../network/http_proxy_config.dart';
 import '../network/moeflow_api_client.dart';
+import '../network/moeflow_image_cache.dart';
 import '../network/server_url_normalizer.dart';
 import '../theme/moeflow_palette.dart';
 
@@ -50,6 +51,8 @@ class MoeflowAppController extends ChangeNotifier {
   }) : _aiService = aiServiceOverride ?? AiTranslateService() {
     _loadPersistedPreferences();
     HttpProxyManager.applyGlobalProxy(_httpProxy);
+    MoeflowImageCacheManager.instance.updateHttpProxy(_httpProxy);
+    _aiService.updateHttpProxy(_httpProxy);
     _apiClient = apiClientOverride ??
         MoeflowApiClient(
           serverConfig: _serverConfig,
@@ -418,6 +421,8 @@ class MoeflowAppController extends ChangeNotifier {
       await _prefs.remove(_kHttpProxyKey);
     }
     HttpProxyManager.applyGlobalProxy(parsed);
+    MoeflowImageCacheManager.instance.updateHttpProxy(parsed);
+    _aiService.updateHttpProxy(parsed);
     _apiClient.updateHttpProxy(parsed);
     notifyListeners();
   }

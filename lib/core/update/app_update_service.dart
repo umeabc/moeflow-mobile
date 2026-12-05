@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
+import '../network/http_proxy_config.dart';
+
 /// Build metadata synchronized with `pubspec.yaml`.
 class AppBuildInfo {
-  static const String currentVersion = '1.0.5';
+  static const String currentVersion = '1.0.6';
   static const String githubRepo = 'umeabc/moeflow-mobile';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$githubRepo/releases/latest';
@@ -102,8 +104,11 @@ class AppUpdateCheckResult {
 }
 
 class AppUpdateService {
-  AppUpdateService({Dio? dio})
-      : _dio = dio ??
+  AppUpdateService({
+    Dio? dio,
+    HttpProxyConfig httpProxy = HttpProxyConfig.empty,
+  })  : _usesCustomDio = dio != null,
+        _dio = dio ??
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 10),
@@ -112,9 +117,19 @@ class AppUpdateService {
                   'Accept': 'application/vnd.github+json',
                 },
               ),
-            );
+            ) {
+    if (!_usesCustomDio && httpProxy.isEnabled) {
+      HttpProxyConfig.configureDio(_dio, httpProxy);
+    }
+  }
 
   final Dio _dio;
+  final bool _usesCustomDio;
+
+  void updateHttpProxy(HttpProxyConfig config) {
+    if (_usesCustomDio) return;
+    HttpProxyConfig.configureDio(_dio, config);
+  }
 
   Future<AppUpdateCheckResult> checkForUpdate({
     String currentVersion = AppBuildInfo.currentVersion,

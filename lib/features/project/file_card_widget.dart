@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/moeflow_models.dart';
+import '../../core/network/moeflow_image_cache.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
@@ -490,6 +491,7 @@ class FileCardWidget extends StatelessWidget {
                                   ],
                                 )
                               : CachedNetworkImage(
+                                  cacheManager: MoeflowImageCacheManager.instance,
                                   imageUrl: resolvedCover,
                                   fit: BoxFit.cover,
                                   placeholder: (_, _) => const Center(
@@ -683,6 +685,7 @@ class FileCardWidget extends StatelessWidget {
       );
     } else {
       coverWidget = CachedNetworkImage(
+        cacheManager: MoeflowImageCacheManager.instance,
         imageUrl: resolvedCover,
         fit: BoxFit.cover,
         width: double.infinity,

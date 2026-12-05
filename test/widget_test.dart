@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,12 +16,14 @@ import 'package:moeflow_mobile/core/models/moeflow_models.dart';
 import 'package:moeflow_mobile/core/network/http_proxy_config.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_client.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_exception.dart';
+import 'package:moeflow_mobile/core/network/moeflow_image_cache.dart';
 import 'package:moeflow_mobile/core/network/server_url_normalizer.dart';
 import 'package:moeflow_mobile/core/state/app_controller.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_palette.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_theme.dart';
 import 'package:moeflow_mobile/core/update/app_update_service.dart';
 import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
+import 'package:moeflow_mobile/features/project/project_detail_screen.dart';
 import 'package:moeflow_mobile/shared/widgets/moeflow_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -40,6 +43,7 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
     this.sourceCount = 1,
     this.secondSourceEmpty = false,
     this.userAvatar,
+    this.uploadGate,
   });
 
   final bool isAdminUser;
@@ -47,10 +51,12 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
   final int sourceCount;
   final bool secondSourceEmpty;
   final String? userAvatar;
+  final Completer<void>? uploadGate;
   int requestCount = 0;
   final List<Map<String, dynamic>> markerMoveEdits = [];
   final List<Map<String, dynamic>> createdSources = [];
   final List<String> deletedSourceIds = [];
+  final List<String> uploadedFileNames = [];
 
   @override
   void close({bool force = false}) {}
@@ -88,6 +94,7 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
         'system_code': 'admin',
         'permissions': [
           {'id': 1, 'name': '访问'},
+          {'id': 1020, 'name': '上传文件'},
           {'id': 1080, 'name': '添加标号'},
           {'id': 1090, 'name': '移动标号'},
           {'id': 1110, 'name': '添加翻译'},
@@ -226,6 +233,28 @@ class _FakeMoeflowAdapter implements HttpClientAdapter {
           'checked_source_count': 8,
         },
       ];
+    } else if (path.endsWith('/v1/projects/p_1/files') && options.method == 'POST') {
+      if (uploadGate != null && !uploadGate!.isCompleted) {
+        await uploadGate!.future;
+      }
+      var uploadedName = 'pasted.png';
+      final data = options.data;
+      if (data is FormData && data.files.isNotEmpty) {
+        uploadedName = data.files.first.value.filename ?? uploadedName;
+      }
+      uploadedFileNames.add(uploadedName);
+      payload = {
+        'id': 'f_up_${uploadedFileNames.length}',
+        'name': uploadedName,
+        'save_name': uploadedName,
+        'type': 2,
+        'url': '',
+        'cover_url': '',
+        'file_not_exist_reason': 0,
+        'source_count': 0,
+        'translated_source_count': 0,
+        'checked_source_count': 0,
+      };
     } else if (path.endsWith('/v1/projects/p_1/files')) {
       headers['x-pagination-count'] = ['1'];
       headers['x-pagination-page'] = ['1'];
@@ -1186,5 +1215,168 @@ void main() {
       await _pumpAsyncCycles(tester, cycles: 2);
       expect(adapter.deletedSourceIds, ['s_2', 's_1']);
     });
+
+    test('MoeflowImageCacheManager and DioFileService honor HTTP proxy for external imgstore/OSS/R2 URLs',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'moeflow.http_proxy': 'http://proxy.local:7890',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final controller = MoeflowAppController(prefs: prefs);
+      expect(MoeflowImageCacheManager.instance.httpProxy.isEnabled, isTrue);
+      expect(
+        MoeflowImageCacheManager.instance.httpProxy.findProxyDirective,
+        'PROXY proxy.local:7890',
+      );
+
+      // Runtime proxy change must propagate immediately to image cache manager
+      await controller.setHttpProxy('127.0.0.1:8888');
+      expect(
+        MoeflowImageCacheManager.instance.httpProxy.findProxyDirective,
+        'PROXY 127.0.0.1:8888',
+      );
+      await controller.setHttpProxy('');
+      expect(MoeflowImageCacheManager.instance.httpProxy.isEnabled, isFalse);
+
+      // Verify MoeflowDioFileService fetches external storage URLs (imgstore/R2/OSS) with headers
+      final requestedUrls = <String>[];
+      final fakeDio = Dio()
+        ..httpClientAdapter = _ExternalImageTestAdapter(requestedUrls);
+      final fileService = MoeflowDioFileService(dio: fakeDio);
+      final resp = await fileService.get('https://imgstore.example.com/bucket/page01');
+      expect(requestedUrls, ['https://imgstore.example.com/bucket/page01']);
+      expect(resp.statusCode, 200);
+      expect(resp.fileExtension, '.webp');
+      expect(resp.contentLength, 4);
+    });
+
+    testWidgets(
+        'PC ProjectFilesPane shows inline upload progress bar and uploads clipboard image on Ctrl+V',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // 1x1 PNG bytes
+      final pngBytes = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+
+      const pasteChannel = MethodChannel('pasteboard');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pasteChannel, (call) async {
+        if (call.method == 'files') return <String>[];
+        if (call.method == 'image') {
+          if (Platform.isWindows) {
+            final tmp = File(
+              '${Directory.systemTemp.path}\\moeflow_test_clip_${DateTime.now().microsecondsSinceEpoch}.png',
+            );
+            tmp.writeAsBytesSync(pngBytes);
+            return tmp.path;
+          }
+          return pngBytes;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pasteChannel, null);
+      });
+
+      final uploadGate = Completer<void>();
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMoeflowAdapter(uploadGate: uploadGate);
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            locale: controller.flutterLocale,
+            supportedLocales: const [
+              Locale('zh', 'CN'),
+              Locale('en', 'US'),
+            ],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: const ProjectDetailScreen(projectId: 'p_1'),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester);
+
+      // Ctrl+V when search TextField is focused must NOT trigger image upload
+      await tester.tap(find.byType(TextField).first);
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(find.byKey(const Key('upload_progress_banner')), findsNothing);
+
+      // Move focus out of TextField; pressing Ctrl+V directly starts clipboard image upload with progress bar
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _pumpAsyncCycles(tester, cycles: 6);
+
+      expect(find.byKey(const Key('upload_progress_banner')), findsOneWidget);
+      expect(find.byKey(const Key('upload_progress_bar')), findsOneWidget);
+      expect(find.byKey(const Key('upload_progress_percent')), findsOneWidget);
+
+      uploadGate.complete();
+      await _pumpAsyncCycles(tester, cycles: 3);
+
+      expect(adapter.uploadedFileNames, hasLength(1));
+      expect(adapter.uploadedFileNames.single, startsWith('paste_'));
+      expect(adapter.uploadedFileNames.single, endsWith('.png'));
+      expect(find.byKey(const Key('upload_progress_banner')), findsNothing);
+    });
   });
+}
+
+class _ExternalImageTestAdapter implements HttpClientAdapter {
+  _ExternalImageTestAdapter(this.requestedUrls);
+
+  final List<String> requestedUrls;
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requestedUrls.add(options.uri.toString());
+    return ResponseBody.fromBytes(
+      Uint8List.fromList([1, 2, 3, 4]),
+      200,
+      headers: {
+        Headers.contentTypeHeader: ['image/webp'],
+        Headers.contentLengthHeader: ['4'],
+      },
+    );
+  }
 }

@@ -1,5 +1,8 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
+
 /// Parsed HTTP proxy configuration for network clients and cached image loading.
 class HttpProxyConfig {
   const HttpProxyConfig({
@@ -23,6 +26,36 @@ class HttpProxyConfig {
 
   /// Directive returned from [HttpClient.findProxy].
   String get findProxyDirective => isEnabled ? 'PROXY $host:$port' : 'DIRECT';
+
+  /// Configures proxy routing and credentials on a `dart:io` [HttpClient].
+  void applyToHttpClient(HttpClient client) {
+    if (!isEnabled) return;
+    client.findProxy = (_) => findProxyDirective;
+    if (hasCredentials) {
+      client.addProxyCredentials(
+        host,
+        port,
+        '',
+        HttpClientBasicCredentials(username!, password ?? ''),
+      );
+    }
+  }
+
+  /// Replaces [dio]'s native `IOHttpClientAdapter` so all future requests and
+  /// keep-alive pools route through [config] (or direct when disabled).
+  static void configureDio(Dio dio, HttpProxyConfig config) {
+    final prev = dio.httpClientAdapter;
+    if (prev is IOHttpClientAdapter) {
+      prev.close(force: true);
+    }
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient();
+        config.applyToHttpClient(client);
+        return client;
+      },
+    );
+  }
 
   /// Parses an HTTP proxy string such as `127.0.0.1:7890` or
   /// `http://user:pass@127.0.0.1:7890`. Blank strings disable the proxy.
@@ -114,18 +147,7 @@ class _MoeflowProxyHttpOverrides extends HttpOverrides {
         ? previous!.createHttpClient(context)
         : super.createHttpClient(context);
     if (proxyConfig.isEnabled) {
-      client.findProxy = (_) => proxyConfig.findProxyDirective;
-      if (proxyConfig.hasCredentials) {
-        client.addProxyCredentials(
-          proxyConfig.host,
-          proxyConfig.port,
-          '',
-          HttpClientBasicCredentials(
-            proxyConfig.username!,
-            proxyConfig.password ?? '',
-          ),
-        );
-      }
+      proxyConfig.applyToHttpClient(client);
     }
     return client;
   }

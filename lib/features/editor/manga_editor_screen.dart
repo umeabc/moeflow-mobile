@@ -9,6 +9,7 @@ import '../../core/desktop/desktop_tray_service.dart';
 import '../../core/models/editor_shortcuts.dart';
 import '../../core/models/moeflow_models.dart';
 import '../../core/network/moeflow_api_exception.dart';
+import '../../core/network/moeflow_image_cache.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/editor_shortcuts_dialog.dart';
@@ -129,7 +130,10 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
   void _resolveNaturalImageDimensions(String imageUrl) {
     _detachImageListener();
     if (imageUrl.isEmpty) return;
-    final provider = CachedNetworkImageProvider(imageUrl);
+    final provider = CachedNetworkImageProvider(
+      imageUrl,
+      cacheManager: MoeflowImageCacheManager.instance,
+    );
     final stream = provider.resolve(const ImageConfiguration());
     final listener = ImageStreamListener((info, _) {
       if (!mounted) return;
@@ -912,6 +916,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                                   height: 92,
                                   child: thumb.isNotEmpty
                                       ? CachedNetworkImage(
+                                          cacheManager: MoeflowImageCacheManager.instance,
                                           imageUrl: thumb,
                                           fit: BoxFit.cover,
                                         )
@@ -1446,6 +1451,7 @@ class _MangaEditorScreenState extends State<MangaEditorScreen> {
                               child: imageUrl.isEmpty
                                   ? ColoredBox(color: tokens.elevated)
                                   : CachedNetworkImage(
+                                      cacheManager: MoeflowImageCacheManager.instance,
                                       imageUrl: imageUrl,
                                       fit: BoxFit.fill,
                                       placeholder: (_, _) => const Center(

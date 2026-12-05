@@ -1,6 +1,13 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pasteboard/pasteboard.dart';
+import 'package:path/path.dart' as p;
 
 import '../../core/models/moeflow_models.dart';
 import '../../core/network/moeflow_api_exception.dart';
@@ -72,6 +79,8 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
   bool _isDraggingFilesOver = false;
   int _uploadDone = 0;
   int _uploadTotal = 0;
+  String _uploadingFileName = '';
+  double _currentFileProgress = 0.0;
   String? _error;
 
   static const Set<String> _imageExtensions = {
@@ -113,7 +122,160 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
     super.initState();
     _project = widget.initialProject;
     _fileSearchCtrl = TextEditingController(text: widget.initialHighlightFileName ?? '');
+    HardwareKeyboard.instance.addHandler(_handleHardwarePasteKey);
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadProjectAndFiles());
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwarePasteKey);
+    _fileSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  bool _isPaneVisible() {
+    if (!mounted) return false;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    var hidden = false;
+    context.visitAncestorElements((ancestor) {
+      final w = ancestor.widget;
+      if (w is Offstage && w.offstage) {
+        hidden = true;
+        return false;
+      }
+      return true;
+    });
+    return !hidden;
+  }
+
+  bool _isEditableTextFocused() {
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    if (focusCtx == null) return false;
+    if (focusCtx.widget is EditableText) return true;
+    var inEditable = false;
+    focusCtx.visitAncestorElements((ancestor) {
+      if (ancestor.widget is EditableText) {
+        inEditable = true;
+        return false;
+      }
+      return true;
+    });
+    return inEditable;
+  }
+
+  bool _handleHardwarePasteKey(KeyEvent event) {
+    if (!mounted || event is! KeyDownEvent) return false;
+    if (event.logicalKey != LogicalKeyboardKey.keyV) return false;
+    final kb = HardwareKeyboard.instance;
+    final hasPasteModifier = kIsWeb
+        ? (kb.isControlPressed || kb.isMetaPressed)
+        : (Platform.isMacOS ? kb.isMetaPressed : kb.isControlPressed);
+    if (!hasPasteModifier || kb.isAltPressed || kb.isShiftPressed) return false;
+
+    final size = MediaQuery.sizeOf(context);
+    final isWideLandscape =
+        widget.embeddedInDesktopWorkspace || (size.width >= 760 && size.width > size.height);
+    if (!isWideLandscape) return false;
+    if (!_isPaneVisible() || _isEditableTextFocused() || _uploading) return false;
+
+    final proj = _project;
+    final ctrl = MoeflowScope.read(context);
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final canUpload =
+        proj != null && proj.isWorking && proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin);
+    if (!canUpload) return false;
+
+    unawaited(_pasteImagesFromClipboard());
+    return true;
+  }
+
+  String _detectClipboardImageExtension(Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return 'png';
+    }
+    if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+      return 'jpg';
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return 'gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
+      return 'bmp';
+    }
+    return 'png';
+  }
+
+  Future<void> _pasteImagesFromClipboard({bool showEmptyHint = false}) async {
+    final proj = _project;
+    if (proj == null || _uploading || !mounted) return;
+    final ctrl = MoeflowScope.read(context);
+    final isAdmin = ctrl.currentUser?.admin == true;
+    final isZh = ctrl.isZh;
+    if (!proj.isWorking || !proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin)) {
+      return;
+    }
+
+    try {
+      final filePaths = await Pasteboard.files();
+      final imageFiles = <XFile>[
+        for (final filePath in filePaths)
+          if (_isImageFilename(filePath) && File(filePath).existsSync())
+            XFile(filePath, name: p.basename(filePath)),
+      ];
+      if (imageFiles.isNotEmpty) {
+        await _uploadImageBatch(imageFiles);
+        return;
+      }
+
+      final bytes = await Pasteboard.image;
+      if (bytes != null && bytes.isNotEmpty) {
+        final now = DateTime.now();
+        String two(int n) => n.toString().padLeft(2, '0');
+        final ext = _detectClipboardImageExtension(bytes);
+        final stamp =
+            '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}';
+        final fileName = 'paste_$stamp.$ext';
+        await _uploadPayloadBatch([
+          (name: fileName, readBytes: () async => bytes),
+        ]);
+        return;
+      }
+
+      if (showEmptyHint && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              isZh ? '剪贴板中未检测到图片' : 'No image found in clipboard.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (showEmptyHint && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e.toString())),
+        );
+      }
+    }
   }
 
   @override
@@ -137,12 +299,6 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
         _project?.id == widget.projectId) {
       _project = widget.initialProject;
     }
-  }
-
-  @override
-  void dispose() {
-    _fileSearchCtrl.dispose();
-    super.dispose();
   }
 
   Future<void> _loadProjectAndFiles() async {
@@ -253,6 +409,19 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
   }
 
   Future<void> _uploadImageBatch(List<XFile> batch) async {
+    if (batch.isEmpty) return;
+    await _uploadPayloadBatch([
+      for (final xf in batch)
+        (
+          name: xf.name.trim().isNotEmpty ? xf.name.trim() : p.basename(xf.path),
+          readBytes: xf.readAsBytes,
+        ),
+    ]);
+  }
+
+  Future<void> _uploadPayloadBatch(
+    List<({String name, Future<Uint8List> Function() readBytes})> batch,
+  ) async {
     final proj = _project;
     if (proj == null || batch.isEmpty || !mounted) return;
     final ctrl = MoeflowScope.read(context);
@@ -262,36 +431,58 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
       _uploading = true;
       _uploadDone = 0;
       _uploadTotal = batch.length;
+      _uploadingFileName = batch.first.name;
+      _currentFileProgress = 0.0;
     });
 
     final dupMessages = <String>[];
     final errors = <String>[];
 
-    for (final xf in batch) {
+    for (final item in batch) {
       if (!mounted) break;
+      setState(() {
+        _uploadingFileName = item.name;
+        _currentFileProgress = 0.0;
+      });
       try {
-        final bytes = await xf.readAsBytes();
+        final bytes = await item.readBytes();
         if (bytes.isEmpty) continue;
         await ctrl.api.uploadProjectImage(
           projectId: proj.id,
-          fileName: xf.name,
+          fileName: item.name,
           bytes: bytes,
+          onSendProgress: (sent, total) {
+            if (!mounted || total <= 0) return;
+            final next = (sent / total).clamp(0.0, 1.0);
+            if ((next - _currentFileProgress).abs() >= 0.02 || next >= 1.0) {
+              setState(() => _currentFileProgress = next);
+            }
+          },
         );
       } on MoeflowApiException catch (e) {
         if (e.isDuplicateFile) {
-          dupMessages.add('${xf.name}: ${e.message}');
+          dupMessages.add('${item.name}: ${e.message}');
         } else {
-          errors.add('${xf.name}: ${e.message}');
+          errors.add('${item.name}: ${e.message}');
         }
       } catch (e) {
-        errors.add('${xf.name}: $e');
+        errors.add('${item.name}: $e');
       } finally {
-        if (mounted) setState(() => _uploadDone++);
+        if (mounted) {
+          setState(() {
+            _uploadDone++;
+            _currentFileProgress = 0.0;
+          });
+        }
       }
     }
 
     if (!mounted) return;
-    setState(() => _uploading = false);
+    setState(() {
+      _uploading = false;
+      _uploadingFileName = '';
+      _currentFileProgress = 0.0;
+    });
     await _loadProjectAndFiles();
     widget.onProjectMutated?.call();
 
@@ -360,6 +551,68 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
       await _loadProjectAndFiles();
       widget.onProjectMutated?.call();
     }
+  }
+
+  Widget _buildUploadProgressBanner(MoeflowThemeTokens tokens, bool isZh) {
+    final total = _uploadTotal > 0 ? _uploadTotal : 1;
+    final currentIdx = (_uploadDone + 1).clamp(1, total);
+    final overall = ((_uploadDone + _currentFileProgress) / total).clamp(0.0, 1.0);
+    final pct = (overall * 100).round();
+
+    return Container(
+      key: const Key('upload_progress_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      decoration: BoxDecoration(
+        color: tokens.componentSelected,
+        border: Border(bottom: BorderSide(color: tokens.focusRing, width: 1.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.cloud_upload_outlined, size: 17, color: tokens.primaryAccent),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  isZh
+                      ? '正在上传 ($currentIdx/$total)${_uploadingFileName.isNotEmpty ? ' · $_uploadingFileName' : ''}'
+                      : 'Uploading ($currentIdx/$total)${_uploadingFileName.isNotEmpty ? ' · $_uploadingFileName' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: tokens.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '$pct%',
+                key: const Key('upload_progress_percent'),
+                style: TextStyle(
+                  color: tokens.primaryAccent,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              key: const Key('upload_progress_bar'),
+              value: overall,
+              minHeight: 7,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -627,6 +880,14 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
                                 compact: true,
                                 onPressed: _uploading ? null : _pickAndUploadImages,
                               ),
+                              OutlinedButton.icon(
+                                key: const Key('paste_image_upload_btn'),
+                                onPressed: _uploading
+                                    ? null
+                                    : () => _pasteImagesFromClipboard(showEmptyHint: true),
+                                icon: const Icon(Icons.content_paste_go_rounded, size: 17),
+                                label: Text(isZh ? '粘贴上传' : 'Paste (Ctrl+V)'),
+                              ),
                               if (ctrl.isIrohaMod)
                                 OutlinedButton.icon(
                                   onPressed: openSocialImport,
@@ -739,6 +1000,8 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
                         ),
                       ),
 
+              if (_uploading) _buildUploadProgressBanner(tokens, isZh),
+
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
@@ -748,10 +1011,10 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
                             title: isZh ? '暂无页稿' : 'No Manga Pages Yet',
                             message: isZh
                                 ? (isWideLandscape
-                                    ? '直接拖拽图片/文件夹到此区域上传，或点击「上传页稿 / 社媒导入」。'
+                                    ? '直接拖拽图片/文件夹到此区域、或按 Ctrl+V 粘贴剪贴板图片上传，也可点击「上传页稿 / 社媒导入」。'
                                     : '上传本地漫画页稿，或从 X / Bluesky / Pixiv 批量抓取导入。')
                                 : (isWideLandscape
-                                    ? 'Drag and drop images or folders here, or click Upload / Import URL.'
+                                    ? 'Drag and drop images/folders here, press Ctrl+V to paste clipboard images, or click Upload / Import URL.'
                                     : 'Upload manga pages or import from X, Bluesky, or Pixiv.'),
                           )
                         : RefreshIndicator(

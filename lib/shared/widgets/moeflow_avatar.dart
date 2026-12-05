@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/network/moeflow_image_cache.dart';
 import '../../core/theme/moeflow_palette.dart';
 
 /// Displays a user or team avatar image from URL when available, falling back
@@ -46,6 +47,7 @@ class MoeflowAvatar extends StatelessWidget {
         width: size,
         height: size,
         child: CachedNetworkImage(
+          cacheManager: MoeflowImageCacheManager.instance,
           imageUrl: resolvedAvatarUrl,
           fit: BoxFit.cover,
           placeholder: (_, _) => fallback,

@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/painting.dart';
 
 import '../models/moeflow_models.dart';
+import 'http_proxy_config.dart';
 import 'moeflow_api_client.dart';
 
 enum AiTranslateMode {
@@ -64,17 +65,30 @@ class AiFileTranslateOutcome {
 /// Calls OpenAI-compatible `/chat/completions` endpoints with function-calling (`submit`)
 /// and supports `dart:ui` Canvas marker annotation for `translate-only` mode.
 class AiTranslateService {
-  AiTranslateService({Dio? dio})
-      : _dio = dio ??
+  AiTranslateService({
+    Dio? dio,
+    HttpProxyConfig httpProxy = HttpProxyConfig.empty,
+  })  : _usesCustomDio = dio != null,
+        _dio = dio ??
             Dio(
               BaseOptions(
                 connectTimeout: const Duration(seconds: 30),
                 receiveTimeout: const Duration(seconds: 180),
                 sendTimeout: const Duration(seconds: 90),
               ),
-            );
+            ) {
+    if (!_usesCustomDio && httpProxy.isEnabled) {
+      HttpProxyConfig.configureDio(_dio, httpProxy);
+    }
+  }
 
   final Dio _dio;
+  final bool _usesCustomDio;
+
+  void updateHttpProxy(HttpProxyConfig config) {
+    if (_usesCustomDio) return;
+    HttpProxyConfig.configureDio(_dio, config);
+  }
 
   Future<AiFileTranslateOutcome> translateSingleFile({
     required MoeflowApiClient apiClient,
