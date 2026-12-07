@@ -1415,10 +1415,11 @@ void main() {
         },
       );
 
-      final fakeCliExe = File('${Directory.systemTemp.path}\\moeflow_fake_cli.exe')
+      final tempCliDir = Directory.systemTemp.createTempSync('moeflow_fake_cli_');
+      final fakeCliExe = File('${tempCliDir.path}${Platform.pathSeparator}moeflow_fake_cli.exe')
         ..writeAsBytesSync(const [0]);
       addTearDown(() {
-        if (fakeCliExe.existsSync()) fakeCliExe.deleteSync();
+        if (tempCliDir.existsSync()) tempCliDir.deleteSync(recursive: true);
       });
 
       final codexRes = await codexRunner.invokeVisionAgent(
@@ -1577,10 +1578,8 @@ void main() {
       expect((agyRes['texts'] as List).single['translated'], '早安，老师');
 
       // DSH auto-uses `--profile acp` when executable is named `dsh`
-      final fakeDshExe = File('${Directory.systemTemp.path}\\dsh.exe')..writeAsBytesSync(const [0]);
-      addTearDown(() {
-        if (fakeDshExe.existsSync()) fakeDshExe.deleteSync();
-      });
+      final fakeDshExe = File('${tempCliDir.path}${Platform.pathSeparator}dsh.exe')
+        ..writeAsBytesSync(const [0]);
       await acpRunner.invokeVisionAgent(
         llmConfig: LlmPresetConfig(
           provider: 'DSH',
