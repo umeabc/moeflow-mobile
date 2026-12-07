@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/moeflow_models.dart';
 import '../../core/network/ai_translate_service.dart';
+import '../../core/network/pc_agent_translator.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
@@ -26,11 +27,15 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
   final TextEditingController _baseUrlCtrl = TextEditingController();
   final TextEditingController _apiKeyCtrl = TextEditingController();
   final TextEditingController _extraPromptCtrl = TextEditingController();
+  final TextEditingController _cliCommandCtrl = TextEditingController();
 
   List<LlmPresetConfig> _presets = LlmPresetConfig.builtinFallbacks;
   int _selectedPresetIdx = 0;
+  AiTranslateBackend _backend = AiTranslateBackend.openaiApi;
   late AiTranslateMode _mode;
 
+  bool _checkingCli = false;
+  String? _resolvedCliPath;
   bool _running = false;
   CancelToken? _cancelToken;
   final List<AiFileTranslateOutcome> _outcomes = [];
@@ -52,11 +57,37 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
     _baseUrlCtrl.dispose();
     _apiKeyCtrl.dispose();
     _extraPromptCtrl.dispose();
+    _cliCommandCtrl.dispose();
     super.dispose();
+  }
+
+  bool _isPcClientLayout(BuildContext context) {
+    if (!PcAgentTranslator.isPcSupportedPlatform) return false;
+    final size = MediaQuery.sizeOf(context);
+    return size.width >= 760 && size.width > size.height;
+  }
+
+  Future<void> _probeLocalAgentCli() async {
+    if (!PcAgentTranslator.isPcSupportedPlatform || _backend == AiTranslateBackend.openaiApi) {
+      return;
+    }
+    final targetBackend = _backend;
+    final customCmd = _cliCommandCtrl.text;
+    setState(() => _checkingCli = true);
+    final resolved = await PcAgentTranslator.resolveExecutable(
+      targetBackend,
+      customCommand: customCmd,
+    );
+    if (!mounted || _backend != targetBackend) return;
+    setState(() {
+      _checkingCli = false;
+      _resolvedCliPath = resolved;
+    });
   }
 
   Future<void> _initPresets() async {
     final ctrl = MoeflowScope.read(context);
+    final allowPcAgents = _isPcClientLayout(context);
     var loaded = LlmPresetConfig.builtinFallbacks;
     try {
       loaded = await ctrl.api.getSiteLlmPresets();
@@ -65,18 +96,28 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
     final saved = ctrl.savedLlmConfig ?? loaded.first;
     setState(() {
       _presets = loaded;
-      _applyConfigToFields(saved);
+      _backend = allowPcAgents ? saved.backend : AiTranslateBackend.openaiApi;
+      _applyConfigToFields(saved, keepBackend: allowPcAgents);
     });
+    if (allowPcAgents && _backend != AiTranslateBackend.openaiApi) {
+      await _probeLocalAgentCli();
+    }
   }
 
-  void _applyConfigToFields(LlmPresetConfig conf) {
+  void _applyConfigToFields(LlmPresetConfig conf, {bool keepBackend = true}) {
     _modelCtrl.text = conf.model;
     _baseUrlCtrl.text = conf.baseUrl;
     _apiKeyCtrl.text = conf.apiKey;
     _extraPromptCtrl.text = conf.extraPrompt;
+    _cliCommandCtrl.text = conf.cliCommand;
+    if (!keepBackend) {
+      _backend = AiTranslateBackend.openaiApi;
+    }
   }
 
-  LlmPresetConfig _currentConfig() {
+  LlmPresetConfig _currentConfig({required bool isPcClient}) {
+    final effectiveBackend =
+        isPcClient ? _backend : AiTranslateBackend.openaiApi;
     final basePreset =
         _selectedPresetIdx >= 0 && _selectedPresetIdx < _presets.length
             ? _presets[_selectedPresetIdx]
@@ -86,13 +127,18 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
       baseUrl: _baseUrlCtrl.text.trim(),
       apiKey: _apiKeyCtrl.text.trim(),
       extraPrompt: _extraPromptCtrl.text.trim(),
+      backend: effectiveBackend,
+      cliCommand: effectiveBackend == AiTranslateBackend.openaiApi
+          ? ''
+          : _cliCommandCtrl.text.trim(),
     );
   }
 
   Future<void> _startBatch() async {
     final ctrl = MoeflowScope.read(context);
     final isZh = ctrl.isZh;
-    final conf = _currentConfig();
+    final isPcClient = _isPcClientLayout(context);
+    final conf = _currentConfig(isPcClient: isPcClient);
     if (!conf.isConfigured) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -153,6 +199,9 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
     final ctrl = MoeflowScope.of(context);
     final tokens = MoeflowThemeTokens.of(context);
     final isZh = ctrl.isZh;
+    final isPcClient = _isPcClientLayout(context);
+    final effectiveBackend = isPcClient ? _backend : AiTranslateBackend.openaiApi;
+    final isLocalAgent = effectiveBackend != AiTranslateBackend.openaiApi;
     final activePreset = _selectedPresetIdx >= 0 && _selectedPresetIdx < _presets.length
         ? _presets[_selectedPresetIdx]
         : null;
@@ -198,40 +247,169 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
             ),
             const SizedBox(height: 12),
 
-            // Site LLM Presets Chips
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (int i = 0; i < _presets.length; i++)
-                  ChoiceChip(
-                    label: Text(
-                      '${_presets[i].provider} · ${_presets[i].model}',
-                      style: const TextStyle(fontSize: 11.5),
+            if (isPcClient) ...[
+              Text(
+                isZh ? '执行引擎 (仅 PC)' : 'Translation Engine (PC Only)',
+                style: TextStyle(
+                  color: tokens.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final b in AiTranslateBackend.values)
+                    ChoiceChip(
+                      key: Key('ai_backend_${b.name}'),
+                      label: Text(
+                        b.shortLabel(isZh),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      selected: effectiveBackend == b,
+                      onSelected: _running
+                          ? null
+                          : (_) {
+                              setState(() {
+                                _backend = b;
+                                _resolvedCliPath = null;
+                                if (b != AiTranslateBackend.openaiApi &&
+                                    _selectedPresetIdx >= 0 &&
+                                    _selectedPresetIdx < _presets.length &&
+                                    _modelCtrl.text.trim() ==
+                                        _presets[_selectedPresetIdx].model) {
+                                  // Clear HTTP preset model so local agent uses its own default unless overridden
+                                  _modelCtrl.clear();
+                                }
+                              });
+                              if (b != AiTranslateBackend.openaiApi) {
+                                _probeLocalAgentCli();
+                              }
+                            },
                     ),
-                    selected: _selectedPresetIdx == i,
-                    onSelected: _running
-                        ? null
-                        : (_) {
-                            setState(() {
-                              _selectedPresetIdx = i;
-                              _applyConfigToFields(_presets[i]);
-                            });
-                          },
+                ],
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            if (!isLocalAgent) ...[
+              // Site LLM Presets Chips
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (int i = 0; i < _presets.length; i++)
+                    ChoiceChip(
+                      label: Text(
+                        '${_presets[i].provider} · ${_presets[i].model}',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      selected: _selectedPresetIdx == i,
+                      onSelected: _running
+                          ? null
+                          : (_) {
+                              setState(() {
+                                _selectedPresetIdx = i;
+                                _applyConfigToFields(_presets[i], keepBackend: true);
+                              });
+                            },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+            ] else ...[
+              Container(
+                key: const Key('pc_agent_status_banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: (_resolvedCliPath != null && _resolvedCliPath!.isNotEmpty)
+                      ? tokens.typesetDoneSurface
+                      : tokens.elevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (_resolvedCliPath != null && _resolvedCliPath!.isNotEmpty)
+                        ? tokens.typesetDoneBorder
+                        : tokens.border,
                   ),
-              ],
-            ),
-            const SizedBox(height: 12),
+                ),
+                child: Row(
+                  children: [
+                    if (_checkingCli)
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      Icon(
+                        _resolvedCliPath != null
+                            ? Icons.terminal_rounded
+                            : Icons.warning_amber_rounded,
+                        size: 16,
+                        color: _resolvedCliPath != null
+                            ? tokens.successColor
+                            : tokens.warningColor,
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _checkingCli
+                            ? (isZh ? '正在检测本地 CLI…' : 'Detecting local CLI…')
+                            : _resolvedCliPath != null
+                                ? (isZh
+                                    ? '已检测到：$_resolvedCliPath'
+                                    : 'Detected: $_resolvedCliPath')
+                                : (isZh
+                                    ? '未自动检测到 ${effectiveBackend.defaultCommandHint()}，请在下方填写可执行路径或命令'
+                                    : '${effectiveBackend.defaultCommandHint()} not found in PATH — enter executable path below'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: tokens.textPrimary, fontSize: 12),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      tooltip: isZh ? '重新检测' : 'Re-detect',
+                      onPressed: _running ? null : _probeLocalAgentCli,
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('ai_cli_command_input'),
+                controller: _cliCommandCtrl,
+                enabled: !_running,
+                decoration: InputDecoration(
+                  labelText: isZh
+                      ? '可执行命令 / 路径（留空自动查找 ${effectiveBackend.defaultCommandHint()}）'
+                      : 'CLI Executable / Path (blank = auto ${effectiveBackend.defaultCommandHint()})',
+                  hintText: effectiveBackend == AiTranslateBackend.agyAcp
+                      ? 'agy (or C:\\...\\agy.exe)'
+                      : effectiveBackend == AiTranslateBackend.dshCli
+                          ? 'dsh (or dsh-acp)'
+                          : 'codex',
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _probeLocalAgentCli(),
+              ),
+              const SizedBox(height: 10),
+            ],
 
             TextField(
               controller: _modelCtrl,
               enabled: !_running,
               decoration: InputDecoration(
-                labelText: isZh ? '视觉模型名称 (Model)' : 'Vision Model ID',
+                labelText: isLocalAgent
+                    ? (isZh ? '指定模型（可选，留空使用默认）' : 'Model Override (optional)')
+                    : (isZh ? '视觉模型名称 (Model)' : 'Vision Model ID'),
                 isDense: true,
               ),
             ),
-            if (!hideCredentials) ...[
+            if (!isLocalAgent && !hideCredentials) ...[
               const SizedBox(height: 10),
               TextField(
                 controller: _baseUrlCtrl,
@@ -251,7 +429,7 @@ class _AiTranslateSheetState extends State<AiTranslateSheet> {
                   isDense: true,
                 ),
               ),
-            ] else ...[
+            ] else if (!isLocalAgent) ...[
               const SizedBox(height: 8),
               Text(
                 isZh ? '✓ 已启用站点管理员预设密钥' : '✓ Using site-configured preset API key',

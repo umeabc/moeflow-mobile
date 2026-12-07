@@ -1044,6 +1044,43 @@ class MoeflowNotice {
   }
 }
 
+enum AiTranslateBackend {
+  openaiApi,
+  codexCli,
+  dshCli,
+  agyAcp,
+}
+
+extension AiTranslateBackendExt on AiTranslateBackend {
+  String get wireName => switch (this) {
+        AiTranslateBackend.openaiApi => 'openai_api',
+        AiTranslateBackend.codexCli => 'codex',
+        AiTranslateBackend.dshCli => 'dsh',
+        AiTranslateBackend.agyAcp => 'agy_acp',
+      };
+
+  static AiTranslateBackend fromWireName(String? raw) => switch (raw?.trim()) {
+        'codex' => AiTranslateBackend.codexCli,
+        'dsh' => AiTranslateBackend.dshCli,
+        'agy_acp' || 'agy-acp' => AiTranslateBackend.agyAcp,
+        _ => AiTranslateBackend.openaiApi,
+      };
+
+  String shortLabel(bool isZh) => switch (this) {
+        AiTranslateBackend.openaiApi => isZh ? 'API 接口' : 'HTTP API',
+        AiTranslateBackend.codexCli => 'Codex',
+        AiTranslateBackend.dshCli => 'DSH',
+        AiTranslateBackend.agyAcp => 'AGY-ACP',
+      };
+
+  String defaultCommandHint() => switch (this) {
+        AiTranslateBackend.openaiApi => '',
+        AiTranslateBackend.codexCli => 'codex',
+        AiTranslateBackend.dshCli => 'dsh',
+        AiTranslateBackend.agyAcp => 'agy',
+      };
+}
+
 class LlmPresetConfig {
   const LlmPresetConfig({
     required this.provider,
@@ -1052,6 +1089,8 @@ class LlmPresetConfig {
     this.apiKey = '',
     this.extraPrompt = '',
     this.useAdminKey = false,
+    this.backend = AiTranslateBackend.openaiApi,
+    this.cliCommand = '',
   });
 
   final String provider;
@@ -1060,8 +1099,14 @@ class LlmPresetConfig {
   final String apiKey;
   final String extraPrompt;
   final bool useAdminKey;
+  final AiTranslateBackend backend;
+  final String cliCommand;
 
-  bool get isConfigured => model.trim().isNotEmpty && baseUrl.trim().isNotEmpty && apiKey.trim().isNotEmpty;
+  bool get isLocalAgent => backend != AiTranslateBackend.openaiApi;
+
+  bool get isConfigured => isLocalAgent
+      ? true
+      : (model.trim().isNotEmpty && baseUrl.trim().isNotEmpty && apiKey.trim().isNotEmpty);
 
   LlmPresetConfig copyWith({
     String? provider,
@@ -1070,6 +1115,8 @@ class LlmPresetConfig {
     String? apiKey,
     String? extraPrompt,
     bool? useAdminKey,
+    AiTranslateBackend? backend,
+    String? cliCommand,
   }) {
     return LlmPresetConfig(
       provider: provider ?? this.provider,
@@ -1078,6 +1125,8 @@ class LlmPresetConfig {
       apiKey: apiKey ?? this.apiKey,
       extraPrompt: extraPrompt ?? this.extraPrompt,
       useAdminKey: useAdminKey ?? this.useAdminKey,
+      backend: backend ?? this.backend,
+      cliCommand: cliCommand ?? this.cliCommand,
     );
   }
 
@@ -1088,6 +1137,8 @@ class LlmPresetConfig {
         'api_key': apiKey,
         'extra_prompt': extraPrompt,
         'use_admin_key': useAdminKey,
+        'backend': backend.wireName,
+        'cli_command': cliCommand,
       };
 
   factory LlmPresetConfig.fromJson(Map<String, dynamic> json) {
@@ -1098,6 +1149,8 @@ class LlmPresetConfig {
       apiKey: (json['api_key'] ?? json['apiKey'])?.toString() ?? '',
       extraPrompt: (json['extra_prompt'] ?? json['extraPrompt'])?.toString() ?? '',
       useAdminKey: json['use_admin_key'] == true || json['useAdminKey'] == true,
+      backend: AiTranslateBackendExt.fromWireName(json['backend']?.toString()),
+      cliCommand: (json['cli_command'] ?? json['cliCommand'])?.toString() ?? '',
     );
   }
 

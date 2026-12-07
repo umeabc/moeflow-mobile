@@ -9,6 +9,7 @@ import 'package:flutter/painting.dart';
 import '../models/moeflow_models.dart';
 import 'http_proxy_config.dart';
 import 'moeflow_api_client.dart';
+import 'pc_agent_translator.dart';
 
 enum AiTranslateMode {
   /// Detect text boxes + create labels + translate (`all`)
@@ -68,7 +69,9 @@ class AiTranslateService {
   AiTranslateService({
     Dio? dio,
     HttpProxyConfig httpProxy = HttpProxyConfig.empty,
+    PcAgentTranslator? pcAgentTranslator,
   })  : _usesCustomDio = dio != null,
+        _pcAgentTranslator = pcAgentTranslator ?? PcAgentTranslator(),
         _dio = dio ??
             Dio(
               BaseOptions(
@@ -84,6 +87,7 @@ class AiTranslateService {
 
   final Dio _dio;
   final bool _usesCustomDio;
+  final PcAgentTranslator _pcAgentTranslator;
 
   void updateHttpProxy(HttpProxyConfig config) {
     if (_usesCustomDio) return;
@@ -194,21 +198,31 @@ class AiTranslateService {
     }
 
     // Mode: `all` or `labelOnly`
+    Size? naturalDims;
+    if (llmConfig.isLocalAgent) {
+      naturalDims = await _decodeImageDimensions(rawBytes);
+    }
+
     final submitted = await _callDetectAndTranslateModel(
       llmConfig: llmConfig,
       targetLangEnName: target.language.enName,
       imageBytes: rawBytes,
       labelOnly: mode == AiTranslateMode.labelOnly,
+      imageWidth: naturalDims?.width.round(),
+      imageHeight: naturalDims?.height.round(),
       cancelToken: cancelToken,
     );
 
-    final isGemini = llmConfig.model.toLowerCase().contains('gemini-');
-    final imageW = isGemini
+    final isGeminiHttp =
+        !llmConfig.isLocalAgent && llmConfig.model.toLowerCase().contains('gemini-');
+    final fallbackW = naturalDims?.width ?? 1000.0;
+    final fallbackH = naturalDims?.height ?? 1000.0;
+    final imageW = isGeminiHttp
         ? 1000.0
-        : ((submitted['imageW'] as num?)?.toDouble() ?? 1000.0).clamp(1.0, 100000.0);
-    final imageH = isGemini
+        : ((submitted['imageW'] as num?)?.toDouble() ?? fallbackW).clamp(1.0, 100000.0);
+    final imageH = isGeminiHttp
         ? 1000.0
-        : ((submitted['imageH'] as num?)?.toDouble() ?? 1000.0).clamp(1.0, 100000.0);
+        : ((submitted['imageH'] as num?)?.toDouble() ?? fallbackH).clamp(1.0, 100000.0);
 
     final rawTexts = submitted['texts'];
     if (rawTexts is! List || rawTexts.isEmpty) {
@@ -307,7 +321,7 @@ class AiTranslateService {
       },
     };
 
-    return _invokeChatCompletionsWithSubmitTool(
+    return _invokeVisionBackend(
       llmConfig: llmConfig,
       systemPrompt:
           'You are a helpful assistant. Please do as user instructs. The translations should be submitted using the provided tool.',
@@ -323,6 +337,8 @@ class AiTranslateService {
     required String targetLangEnName,
     required Uint8List imageBytes,
     required bool labelOnly,
+    int? imageWidth,
+    int? imageHeight,
     CancelToken? cancelToken,
   }) async {
     final instruction = labelOnly
@@ -355,13 +371,61 @@ class AiTranslateService {
       },
     };
 
-    return _invokeChatCompletionsWithSubmitTool(
+    return _invokeVisionBackend(
       llmConfig: llmConfig,
       systemPrompt:
           'You are a helpful assistant. Please do as user instructs. The extracted text and translations should be submitted using the provided tool.',
       userText: '$instruction ${llmConfig.extraPrompt}'.trim(),
       imageBytes: imageBytes,
       parametersSchema: schema,
+      imageWidth: imageWidth,
+      imageHeight: imageHeight,
+      cancelToken: cancelToken,
+    );
+  }
+
+  Future<Size?> _decodeImageDimensions(Uint8List rawBytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(rawBytes);
+      final frame = await codec.getNextFrame();
+      final size = Size(frame.image.width.toDouble(), frame.image.height.toDouble());
+      frame.image.dispose();
+      codec.dispose();
+      return size;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, dynamic>> _invokeVisionBackend({
+    required LlmPresetConfig llmConfig,
+    required String systemPrompt,
+    required String userText,
+    required Uint8List imageBytes,
+    required Map<String, dynamic> parametersSchema,
+    int? imageWidth,
+    int? imageHeight,
+    CancelToken? cancelToken,
+  }) {
+    if (llmConfig.isLocalAgent) {
+      return _pcAgentTranslator.invokeVisionAgent(
+        llmConfig: llmConfig,
+        systemPrompt: systemPrompt,
+        userText: userText,
+        imageBytes: imageBytes,
+        mimeType: _sniffMimeType(imageBytes),
+        parametersSchema: parametersSchema,
+        imageWidth: imageWidth,
+        imageHeight: imageHeight,
+        cancelToken: cancelToken,
+      );
+    }
+    return _invokeChatCompletionsWithSubmitTool(
+      llmConfig: llmConfig,
+      systemPrompt: systemPrompt,
+      userText: userText,
+      imageBytes: imageBytes,
+      parametersSchema: parametersSchema,
       cancelToken: cancelToken,
     );
   }

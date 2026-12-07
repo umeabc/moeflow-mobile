@@ -6,7 +6,7 @@ import '../network/http_proxy_config.dart';
 
 /// Build metadata synchronized with `pubspec.yaml`.
 class AppBuildInfo {
-  static const String currentVersion = '1.0.6';
+  static const String currentVersion = '1.0.7';
   static const String githubRepo = 'umeabc/moeflow-mobile';
   static const String latestReleaseApiUrl =
       'https://api.github.com/repos/$githubRepo/releases/latest';

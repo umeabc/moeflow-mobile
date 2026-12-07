@@ -13,16 +13,19 @@ import 'package:moeflow_mobile/app.dart';
 import 'package:moeflow_mobile/core/desktop/desktop_tray_service.dart';
 import 'package:moeflow_mobile/core/models/editor_shortcuts.dart';
 import 'package:moeflow_mobile/core/models/moeflow_models.dart';
+import 'package:moeflow_mobile/core/network/ai_translate_service.dart';
 import 'package:moeflow_mobile/core/network/http_proxy_config.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_client.dart';
 import 'package:moeflow_mobile/core/network/moeflow_api_exception.dart';
 import 'package:moeflow_mobile/core/network/moeflow_image_cache.dart';
+import 'package:moeflow_mobile/core/network/pc_agent_translator.dart';
 import 'package:moeflow_mobile/core/network/server_url_normalizer.dart';
 import 'package:moeflow_mobile/core/state/app_controller.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_palette.dart';
 import 'package:moeflow_mobile/core/theme/moeflow_theme.dart';
 import 'package:moeflow_mobile/core/update/app_update_service.dart';
 import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
+import 'package:moeflow_mobile/features/project/ai_translate_sheet.dart';
 import 'package:moeflow_mobile/features/project/project_detail_screen.dart';
 import 'package:moeflow_mobile/shared/widgets/moeflow_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1352,7 +1355,487 @@ void main() {
       expect(adapter.uploadedFileNames.single, endsWith('.png'));
       expect(find.byKey(const Key('upload_progress_banner')), findsNothing);
     });
+
+    test('PcAgentTranslator runs codex exec, dsh ACP, and agy-acp stdio workflows cleanly',
+        () async {
+      // 1. LlmPresetConfig persistence for PC agent backends
+      const cfgCodex = LlmPresetConfig(
+        provider: 'Codex',
+        model: '',
+        baseUrl: '',
+        backend: AiTranslateBackend.codexCli,
+        cliCommand: 'codex',
+      );
+      expect(cfgCodex.isLocalAgent, isTrue);
+      expect(cfgCodex.isConfigured, isTrue);
+      final roundTrip = LlmPresetConfig.fromJson(cfgCodex.toJson());
+      expect(roundTrip.backend, AiTranslateBackend.codexCli);
+      expect(roundTrip.cliCommand, 'codex');
+
+      // 2. Resilient JSON extraction (with think tags + markdown fence)
+      final parsed = PcAgentTranslator.extractStructuredJson(
+        '<think>analyzing bubble</think>\n```json\n{"texts":[{"rank":1,"translated":"早上好"}]}\n```',
+      );
+      expect((parsed['texts'] as List).first['translated'], '早上好');
+
+      final samplePng = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+
+      // 3. Codex CLI runner test using fake Process
+      List<String>? codexArgs;
+      final codexRunner = PcAgentTranslator(
+        processStarter: (exe, args, {workingDirectory, runInShell = false}) async {
+          codexArgs = args;
+          final outIdx = args.indexOf('--output-last-message');
+          expect(outIdx, greaterThan(0));
+          final outPath = args[outIdx + 1];
+          return _FakeCliProcess(
+            onStdinClosed: (stdinText) async {
+              expect(stdinText, contains('JSON Schema'));
+              await File(outPath).writeAsString(
+                jsonEncode({
+                  'imageW': 800,
+                  'imageH': 1200,
+                  'texts': [
+                    {
+                      'rank': 1,
+                      'left': 100,
+                      'top': 200,
+                      'width': 80,
+                      'height': 40,
+                      'text': '先生',
+                      'translated': '老师',
+                    },
+                  ],
+                }),
+              );
+            },
+          );
+        },
+      );
+
+      final fakeCliExe = File('${Directory.systemTemp.path}\\moeflow_fake_cli.exe')
+        ..writeAsBytesSync(const [0]);
+      addTearDown(() {
+        if (fakeCliExe.existsSync()) fakeCliExe.deleteSync();
+      });
+
+      final codexRes = await codexRunner.invokeVisionAgent(
+        llmConfig: LlmPresetConfig(
+          provider: 'Codex',
+          model: 'gpt-5',
+          baseUrl: '',
+          backend: AiTranslateBackend.codexCli,
+          cliCommand: fakeCliExe.path,
+        ),
+        systemPrompt: 'sys',
+        userText: 'translate',
+        imageBytes: samplePng,
+        mimeType: 'image/png',
+        imageWidth: 800,
+        imageHeight: 1200,
+        parametersSchema: {'type': 'object'},
+      );
+      expect(codexArgs, containsAll(['exec', '--skip-git-repo-check', '-m', 'gpt-5', '-']));
+      expect((codexRes['texts'] as List).single['translated'], '老师');
+
+      // Verify full AiTranslateService.translateSingleFile pipeline over local CLI backend
+      final fakeApiDio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = _FakeMoeflowAdapter(userAvatar: null);
+      // Use GET /v1/files/f_1/content -> mock bytes via tiny wrapper
+      final aiAdapter = _FakeAiImageBytesAdapter();
+      final aiApiDio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = aiAdapter;
+      final aiApi = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: aiApiDio,
+      );
+      final aiSvc = AiTranslateService(
+        dio: fakeApiDio,
+        pcAgentTranslator: codexRunner,
+      );
+      final outcome = await aiSvc.translateSingleFile(
+        apiClient: aiApi,
+        file: MoeflowFile.fromJson({'id': 'f_ai', 'name': 'p1.png', 'type': 2, 'source_count': 0}),
+        target: MoeflowTarget.fromJson({
+          'id': 'tgt_1',
+          'language': {
+            'id': 'lang_zh',
+            'code': 'zh-CN',
+            'en_name': 'Simplified Chinese',
+            'lo_name': '简体中文',
+            'i18n_name': '简体中文',
+          },
+        }),
+        llmConfig: LlmPresetConfig(
+          provider: 'Codex',
+          model: 'gpt-5',
+          baseUrl: '',
+          backend: AiTranslateBackend.codexCli,
+          cliCommand: fakeCliExe.path,
+        ),
+        mode: AiTranslateMode.all,
+        currentUserName: 'Tester',
+        isZh: true,
+      );
+      expect(outcome.succeeded, isTrue);
+      expect(outcome.count, 1);
+      expect(aiAdapter.createdSources, hasLength(1));
+      expect(aiAdapter.savedTranslations, ['老师']);
+
+      // 4. AGY-ACP & DSH JSON-RPC 2.0 ACP runner test (initialize -> session/new -> request_permission -> session/prompt)
+      List<String>? acpArgs;
+      bool sawImageBlock = false;
+      bool sawPermissionReply = false;
+      final acpRunner = PcAgentTranslator(
+        processStarter: (exe, args, {workingDirectory, runInShell = false}) async {
+          acpArgs = args;
+          return _FakeAcpProcess(
+            onClientLine: (msg, emitServerJson) async {
+              final method = msg['method'];
+              final id = msg['id'];
+              if (method == 'initialize') {
+                emitServerJson({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': 1,
+                    'agentCapabilities': {
+                      'promptCapabilities': {'image': true},
+                    },
+                  },
+                });
+              } else if (method == 'session/new') {
+                emitServerJson({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'sessionId': 'sess_test_1'},
+                });
+              } else if (method == 'session/prompt') {
+                final promptList = (msg['params'] as Map)['prompt'] as List;
+                sawImageBlock = promptList.any((b) => b is Map && b['type'] == 'image');
+                // Server sends permission request mid-turn; client must auto-approve
+                emitServerJson({
+                  'jsonrpc': '2.0',
+                  'id': 99,
+                  'method': 'session/request_permission',
+                  'params': {
+                    'options': [
+                      {'optionId': 'allow_once', 'kind': 'allow_once'},
+                    ],
+                  },
+                });
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+                emitServerJson({
+                  'jsonrpc': '2.0',
+                  'method': 'session/update',
+                  'params': {
+                    'update': {
+                      'sessionUpdate': 'agent_message_chunk',
+                      'content': {
+                        'type': 'text',
+                        'text': '{"texts":[{"rank":1,"translated":"早安，老师"}]}',
+                      },
+                    },
+                  },
+                });
+                emitServerJson({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'stopReason': 'end_turn'},
+                });
+              } else if (id == 99 && msg['result'] is Map) {
+                final outcome = ((msg['result'] as Map)['outcome'] as Map)['optionId'];
+                sawPermissionReply = outcome == 'allow_once';
+              }
+            },
+          );
+        },
+      );
+
+      final agyRes = await acpRunner.invokeVisionAgent(
+        llmConfig: LlmPresetConfig(
+          provider: 'AGY-ACP',
+          model: '',
+          baseUrl: '',
+          backend: AiTranslateBackend.agyAcp,
+          cliCommand: fakeCliExe.path,
+        ),
+        systemPrompt: 'sys',
+        userText: 'translate',
+        imageBytes: samplePng,
+        mimeType: 'image/png',
+        parametersSchema: {'type': 'object'},
+      );
+      expect(acpArgs, containsAll(['acp', '--stdio', '--dangerously-skip-permissions']));
+      expect(sawImageBlock, isTrue);
+      expect(sawPermissionReply, isTrue);
+      expect((agyRes['texts'] as List).single['translated'], '早安，老师');
+
+      // DSH auto-uses `--profile acp` when executable is named `dsh`
+      final fakeDshExe = File('${Directory.systemTemp.path}\\dsh.exe')..writeAsBytesSync(const [0]);
+      addTearDown(() {
+        if (fakeDshExe.existsSync()) fakeDshExe.deleteSync();
+      });
+      await acpRunner.invokeVisionAgent(
+        llmConfig: LlmPresetConfig(
+          provider: 'DSH',
+          model: '',
+          baseUrl: '',
+          backend: AiTranslateBackend.dshCli,
+          cliCommand: fakeDshExe.path,
+        ),
+        systemPrompt: 'sys',
+        userText: 'translate',
+        imageBytes: samplePng,
+        mimeType: 'image/png',
+        parametersSchema: {'type': 'object'},
+      );
+      expect(acpArgs, ['--profile', 'acp']);
+    });
+
+    testWidgets('AiTranslateSheet exposes Codex/DSH/AGY-ACP only on PC and hides them on mobile',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = _FakeMoeflowAdapter();
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final target = MoeflowTarget.fromJson({
+        'id': 'tgt_1',
+        'language': {
+          'id': 'lang_zh',
+          'code': 'zh-CN',
+          'en_name': 'Simplified Chinese',
+          'lo_name': '简体中文',
+          'i18n_name': '简体中文',
+        },
+      });
+      final file = MoeflowFile.fromJson({'id': 'f_1', 'name': '001.png', 'type': 2, 'url': ''});
+
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            locale: controller.flutterLocale,
+            supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: Scaffold(
+              body: AiTranslateSheet(files: [file], target: target),
+            ),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 2);
+
+      // PC shows OpenAI API, Codex, DSH, and AGY-ACP engines
+      expect(find.byKey(const Key('ai_backend_openaiApi')), findsOneWidget);
+      expect(find.byKey(const Key('ai_backend_codexCli')), findsOneWidget);
+      expect(find.byKey(const Key('ai_backend_dshCli')), findsOneWidget);
+      expect(find.byKey(const Key('ai_backend_agyAcp')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('ai_backend_agyAcp')));
+      await _pumpAsyncCycles(tester, cycles: 2);
+      expect(find.byKey(const Key('pc_agent_status_banner')), findsOneWidget);
+      expect(find.byKey(const Key('ai_cli_command_input')), findsOneWidget);
+      expect(find.text('OpenAI-Compatible Base URL'), findsNothing);
+
+      // Mobile viewport keeps Android/portrait UI completely free of PC CLI/ACP controls
+      tester.view.physicalSize = const Size(390, 844);
+      await _pumpAsyncCycles(tester, cycles: 1);
+      expect(find.byKey(const Key('ai_backend_codexCli')), findsNothing);
+      expect(find.byKey(const Key('ai_backend_dshCli')), findsNothing);
+      expect(find.byKey(const Key('ai_backend_agyAcp')), findsNothing);
+      expect(find.byKey(const Key('ai_cli_command_input')), findsNothing);
+      expect(find.text('OpenAI-Compatible Base URL'), findsOneWidget);
+    });
   });
+}
+
+class _FakeCliProcess implements Process {
+  _FakeCliProcess({required this.onStdinClosed});
+
+  final Future<void> Function(String stdinText) onStdinClosed;
+  final StreamController<List<int>> _stdoutCtrl = StreamController<List<int>>();
+  final StreamController<List<int>> _stderrCtrl = StreamController<List<int>>();
+  final Completer<int> _exitCompleter = Completer<int>();
+  late final IOSink _stdinSink = _FakeProcessSink(
+    onClose: (text) async {
+      await onStdinClosed(text);
+      await _stdoutCtrl.close();
+      await _stderrCtrl.close();
+      if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
+    },
+  );
+
+  @override
+  Future<int> get exitCode => _exitCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
+    return true;
+  }
+
+  @override
+  int get pid => 9999;
+
+  @override
+  Stream<List<int>> get stderr => _stderrCtrl.stream;
+
+  @override
+  IOSink get stdin => _stdinSink;
+
+  @override
+  Stream<List<int>> get stdout => _stdoutCtrl.stream;
+}
+
+class _FakeAcpProcess implements Process {
+  _FakeAcpProcess({required this.onClientLine});
+
+  final Future<void> Function(
+    Map<String, dynamic> msg,
+    void Function(Map<String, dynamic>) emitServerJson,
+  ) onClientLine;
+
+  final StreamController<List<int>> _stdoutCtrl = StreamController<List<int>>();
+  final StreamController<List<int>> _stderrCtrl = StreamController<List<int>>();
+  final Completer<int> _exitCompleter = Completer<int>();
+
+  void _emitServer(Map<String, dynamic> payload) {
+    if (!_stdoutCtrl.isClosed) {
+      _stdoutCtrl.add(utf8.encode('${jsonEncode(payload)}\n'));
+    }
+  }
+
+  late final IOSink _stdinSink = _FakeProcessSink(
+    onLine: (line) {
+      if (line.trim().isEmpty) return;
+      final decoded = Map<String, dynamic>.from(jsonDecode(line) as Map);
+      onClientLine(decoded, _emitServer);
+    },
+    onClose: (_) async {
+      if (!_stdoutCtrl.isClosed) await _stdoutCtrl.close();
+      if (!_stderrCtrl.isClosed) await _stderrCtrl.close();
+      if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
+    },
+  );
+
+  @override
+  Future<int> get exitCode => _exitCompleter.future;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    if (!_exitCompleter.isCompleted) _exitCompleter.complete(0);
+    return true;
+  }
+
+  @override
+  int get pid => 9998;
+
+  @override
+  Stream<List<int>> get stderr => _stderrCtrl.stream;
+
+  @override
+  IOSink get stdin => _stdinSink;
+
+  @override
+  Stream<List<int>> get stdout => _stdoutCtrl.stream;
+}
+
+class _FakeProcessSink implements IOSink {
+  _FakeProcessSink({this.onLine, this.onClose});
+
+  final void Function(String line)? onLine;
+  final Future<void> Function(String fullText)? onClose;
+  final StringBuffer _buf = StringBuffer();
+  final StringBuffer _lineBuf = StringBuffer();
+  final Completer<void> _done = Completer<void>();
+
+  @override
+  Encoding encoding = utf8;
+
+  @override
+  void add(List<int> data) => write(encoding.decode(data));
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await for (final chunk in stream) {
+      add(chunk);
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_done.isCompleted) {
+      await onClose?.call(_buf.toString());
+      _done.complete();
+    }
+    return _done.future;
+  }
+
+  @override
+  Future<void> get done => _done.future;
+
+  @override
+  Future<void> flush() async {}
+
+  @override
+  void write(Object? object) {
+    final s = object?.toString() ?? '';
+    _buf.write(s);
+    if (onLine != null) {
+      _lineBuf.write(s);
+      var current = _lineBuf.toString();
+      while (current.contains('\n')) {
+        final idx = current.indexOf('\n');
+        final line = current.substring(0, idx);
+        current = current.substring(idx + 1);
+        onLine!(line);
+      }
+      _lineBuf
+        ..clear()
+        ..write(current);
+    }
+  }
+
+  @override
+  void writeAll(Iterable<Object?> objects, [String separator = '']) =>
+      write(objects.join(separator));
+
+  @override
+  void writeCharCode(int charCode) => write(String.fromCharCode(charCode));
+
+  @override
+  void writeln([Object? object = '']) => write('$object\n');
 }
 
 class _ExternalImageTestAdapter implements HttpClientAdapter {
@@ -1377,6 +1860,84 @@ class _ExternalImageTestAdapter implements HttpClientAdapter {
         Headers.contentTypeHeader: ['image/webp'],
         Headers.contentLengthHeader: ['4'],
       },
+    );
+  }
+}
+
+class _FakeAiImageBytesAdapter implements HttpClientAdapter {
+  final List<Map<String, dynamic>> createdSources = [];
+  final List<String> savedTranslations = [];
+  final Uint8List _png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  );
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final path = options.path;
+    final jsonHeaders = {
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    };
+    if (path.endsWith('/v1/files/f_ai/content')) {
+      return ResponseBody.fromBytes(
+        _png,
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['image/png'],
+        },
+      );
+    }
+    if (path.endsWith('/v1/files/f_ai')) {
+      return ResponseBody.fromString(
+        jsonEncode({'id': 'f_ai', 'name': 'p1.png', 'type': 2, 'source_count': 0}),
+        200,
+        headers: jsonHeaders,
+      );
+    }
+    if (path.endsWith('/v1/files/f_ai/sources') && options.method == 'POST') {
+      final data = Map<String, dynamic>.from(options.data as Map);
+      createdSources.add(data);
+      return ResponseBody.fromString(
+        jsonEncode({
+          'id': 's_ai_1',
+          'x': data['x'],
+          'y': data['y'],
+          'rank': data['rank'] ?? 1,
+          'position_type': 1,
+          'kind': 'text',
+          'content': data['content'] ?? '',
+          'translations': <dynamic>[],
+        }),
+        200,
+        headers: jsonHeaders,
+      );
+    }
+    if (path.endsWith('/v1/sources/s_ai_1/translations') && options.method == 'POST') {
+      final data = Map<String, dynamic>.from(options.data as Map);
+      savedTranslations.add(data['content']?.toString() ?? '');
+      return ResponseBody.fromString(
+        jsonEncode({
+          'id': 'tr_ai_1',
+          'source_id': 's_ai_1',
+          'target_id': 'tgt_1',
+          'content': data['content'] ?? '',
+          'proofread_content': '',
+          'selected': false,
+        }),
+        200,
+        headers: jsonHeaders,
+      );
+    }
+    return ResponseBody.fromString(
+      jsonEncode({'file': {'id': 'f_ai', 'name': 'p1.png', 'type': 2}}),
+      200,
+      headers: jsonHeaders,
     );
   }
 }
