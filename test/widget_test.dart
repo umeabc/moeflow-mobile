@@ -27,6 +27,9 @@ import 'package:moeflow_mobile/core/update/app_update_service.dart';
 import 'package:moeflow_mobile/features/editor/manga_editor_screen.dart';
 import 'package:moeflow_mobile/features/project/ai_translate_sheet.dart';
 import 'package:moeflow_mobile/features/project/project_detail_screen.dart';
+import 'package:moeflow_mobile/features/workspace/my_projects_tab.dart';
+import 'package:moeflow_mobile/features/workspace/teams_tab.dart';
+import 'package:moeflow_mobile/features/workspace/workspace_shell.dart';
 import 'package:moeflow_mobile/shared/widgets/moeflow_avatar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -1673,6 +1676,184 @@ void main() {
       expect(find.byKey(const Key('ai_cli_command_input')), findsNothing);
       expect(find.text('OpenAI-Compatible Base URL'), findsOneWidget);
     });
+
+    testWidgets(
+        'Multi-project workspace routes DropTarget and Ctrl+V strictly to active tab, project, and route',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final pngBytes = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      );
+      final tempClipDir = Directory.systemTemp.createTempSync('moeflow_clip_');
+      addTearDown(() {
+        if (tempClipDir.existsSync()) tempClipDir.deleteSync(recursive: true);
+      });
+      var clipSeq = 0;
+
+      const pasteChannel = MethodChannel('pasteboard');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pasteChannel, (call) async {
+        if (call.method == 'files') return <String>[];
+        if (call.method == 'image') {
+          if (Platform.isWindows) {
+            final tmp = File(
+              '${tempClipDir.path}${Platform.pathSeparator}clip_${++clipSeq}.png',
+            )..writeAsBytesSync(pngBytes);
+            return tmp.path;
+          }
+          return pngBytes;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pasteChannel, null);
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'moeflow.server_origin': 'http://172.29.133.24',
+        'moeflow.server_api_base': 'http://172.29.133.24/api',
+        'moeflow.auth_token': 'fake_valid_jwt',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final adapter = _FakeMultiProjectUploadAdapter();
+      final dio = Dio()
+        ..transformer = SyncTransformer()
+        ..httpClientAdapter = adapter;
+      final api = MoeflowApiClient(
+        serverConfig: ServerUrlConfig.parse('http://172.29.133.24'),
+        token: 'fake_valid_jwt',
+        dio: dio,
+      );
+      final controller = MoeflowAppController(prefs: prefs, apiClientOverride: api);
+      await tester.runAsync(() => controller.bootstrap());
+
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(
+        MoeflowScope(
+          controller: controller,
+          child: MaterialApp(
+            navigatorKey: navKey,
+            locale: controller.flutterLocale,
+            supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+            localizationsDelegates: GlobalMaterialLocalizations.delegates,
+            theme: buildMoeflowTheme(
+              palette: controller.palette,
+              brightness: Brightness.light,
+            ),
+            home: const WorkspaceShell(),
+          ),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 5);
+
+      List<DropTarget> allDrops() =>
+          tester.widgetList<DropTarget>(find.byType(DropTarget, skipOffstage: false)).toList();
+
+      DropTarget dropForPane(String keyValue) => tester.widget<DropTarget>(
+            find.descendant(
+              of: find.byKey(ValueKey(keyValue), skipOffstage: false),
+              matching: find.byType(DropTarget, skipOffstage: false),
+              skipOffstage: false,
+            ),
+          );
+
+      // Initially on MyProjectsTab (p_1 auto-selected); TeamsTab DropTarget must be disabled
+      expect(dropForPane('my_project_files_p_1').enable, isTrue);
+      expect(dropForPane('team_project_files_p_1').enable, isFalse);
+      expect(allDrops().where((d) => d.enable).length, 1);
+
+      // Switch to TeamsTab and select p_2
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('团队'),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 4);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(TeamsTab),
+          matching: find.text('Second Project'),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 4);
+
+      expect(dropForPane('my_project_files_p_1').enable, isFalse);
+      expect(dropForPane('team_project_files_p_2').enable, isTrue);
+      expect(allDrops().where((d) => d.enable).length, 1);
+
+      // Ctrl+V in TeamsTab must upload to p_2 ONLY (never hidden MyProjectsTab p_1)
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _pumpAsyncCycles(tester, cycles: 5);
+      expect(adapter.uploadedProjectIds, ['p_2']);
+
+      // Switch back to MyProjectsTab and select p_2
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('项目'),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 3);
+      expect(dropForPane('team_project_files_p_2').enable, isFalse);
+      expect(dropForPane('my_project_files_p_1').enable, isTrue);
+      expect(allDrops().where((d) => d.enable).length, 1);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(MyProjectsTab),
+          matching: find.text('Second Project'),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 4);
+      expect(dropForPane('my_project_files_p_2').enable, isTrue);
+      expect(dropForPane('team_project_files_p_2').enable, isFalse);
+      expect(allDrops().where((d) => d.enable).length, 1);
+
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _pumpAsyncCycles(tester, cycles: 5);
+      expect(adapter.uploadedProjectIds, ['p_2', 'p_2']);
+
+      // Push a standalone ProjectDetailScreen(p_2) over WorkspaceShell
+      navKey.currentState!.push(
+        MaterialPageRoute<void>(
+          builder: (_) => const ProjectDetailScreen(projectId: 'p_2'),
+        ),
+      );
+      await _pumpAsyncCycles(tester, cycles: 4);
+
+      expect(dropForPane('my_project_files_p_2').enable, isFalse);
+      expect(dropForPane('team_project_files_p_2').enable, isFalse);
+      expect(allDrops().where((d) => d.enable).length, 1);
+      final pushedDrop = tester.widget<DropTarget>(
+        find.descendant(
+          of: find.byType(ProjectDetailScreen),
+          matching: find.byType(DropTarget),
+        ),
+      );
+      expect(pushedDrop.enable, isTrue);
+
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await _pumpAsyncCycles(tester, cycles: 5);
+      expect(adapter.uploadedProjectIds, ['p_2', 'p_2', 'p_2']);
+    });
   });
 }
 
@@ -1938,5 +2119,174 @@ class _FakeAiImageBytesAdapter implements HttpClientAdapter {
       200,
       headers: jsonHeaders,
     );
+  }
+}
+
+class _FakeMultiProjectUploadAdapter implements HttpClientAdapter {
+  final List<String> uploadedProjectIds = [];
+
+  Map<String, dynamic> _project(String id, String name) => {
+        'id': id,
+        'name': name,
+        'intro': 'Test project $id',
+        'status': 0,
+        'archived': false,
+        'with_proofread': true,
+        'with_author': false,
+        'source_count': 1,
+        'translated_source_count': 0,
+        'checked_source_count': 0,
+        'typeset_file_count': 0,
+        'image_file_count': 1,
+        'role': {
+          'id': 'role_admin',
+          'name': '管理员',
+          'level': 400,
+          'system': true,
+          'system_code': 'admin',
+          'permissions': [
+            {'id': 1, 'name': '访问'},
+            {'id': 1020, 'name': '上传文件'},
+          ],
+        },
+        'team': {'id': 't_1', 'name': 'Team Alpha'},
+        'project_set': {'id': 'ps_1', 'name': 'Vol. 1', 'default': false},
+      };
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final path = options.path;
+    final headers = <String, List<String>>{
+      Headers.contentTypeHeader: [Headers.jsonContentType],
+    };
+    final p1 = _project('p_1', 'First Project');
+    final p2 = _project('p_2', 'Second Project');
+    final projects = {'p_1': p1, 'p_2': p2};
+
+    dynamic payload;
+    if (path.endsWith('/v1/site/flavor')) {
+      payload = {'flavor': 'irohamod', 'name': 'MoeFlow Test', 'version': '1.1.8'};
+    } else if (path.endsWith('/v1/site/custom-messages')) {
+      payload = {'zh-CN': {'site.name': '彩翻测试站'}};
+    } else if (path.endsWith('/v1/languages')) {
+      payload = [
+        {'id': 'lang_ja', 'code': 'ja', 'en_name': 'Japanese', 'lo_name': '日语', 'i18n_name': '日语'},
+        {'id': 'lang_zh', 'code': 'zh-CN', 'en_name': 'Simplified Chinese', 'lo_name': '简体中文', 'i18n_name': '简体中文'},
+      ];
+    } else if (path.endsWith('/v1/types/system-role')) {
+      payload = [p1['role']];
+    } else if (path.endsWith('/v1/user/info')) {
+      payload = {
+        'id': 'u_1',
+        'name': 'Tester',
+        'signature': '',
+        'admin': false,
+        'locale': {'id': 'auto'},
+      };
+    } else if (path.endsWith('/v1/user/notices')) {
+      payload = <dynamic>[];
+    } else if (path.endsWith('/v1/user/projects')) {
+      headers['x-pagination-count'] = ['2'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [p1, p2];
+    } else if (path.endsWith('/v1/user/teams')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [
+        {'id': 't_1', 'name': 'Team Alpha', 'intro': '', 'user_count': 2},
+      ];
+    } else if (path.endsWith('/v1/teams/t_1/project-sets')) {
+      headers['x-pagination-count'] = ['1'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['80'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [
+        {'id': 'ps_1', 'name': 'Vol. 1', 'default': false},
+      ];
+    } else if (path.endsWith('/v1/teams/t_1/projects')) {
+      headers['x-pagination-count'] = ['2'];
+      headers['x-pagination-page'] = ['1'];
+      headers['x-pagination-limit'] = ['50'];
+      headers['x-pagination-page-count'] = ['1'];
+      payload = [p1, p2];
+    } else {
+      final projMatch = RegExp(r'/v1/projects/([^/]+)$').firstMatch(path);
+      final targetsMatch = RegExp(r'/v1/projects/([^/]+)/targets$').firstMatch(path);
+      final filesMatch = RegExp(r'/v1/projects/([^/]+)/files$').firstMatch(path);
+      if (projMatch != null && projects.containsKey(projMatch.group(1))) {
+        payload = projects[projMatch.group(1)];
+      } else if (targetsMatch != null) {
+        final pid = targetsMatch.group(1)!;
+        payload = [
+          {
+            'id': 'tgt_$pid',
+            'language': {
+              'id': 'lang_zh',
+              'code': 'zh-CN',
+              'en_name': 'Simplified Chinese',
+              'lo_name': '简体中文',
+              'i18n_name': '简体中文',
+            },
+            'translated_source_count': 0,
+            'checked_source_count': 0,
+          },
+        ];
+      } else if (filesMatch != null && options.method == 'POST') {
+        final pid = filesMatch.group(1)!;
+        uploadedProjectIds.add(pid);
+        var uploadedName = 'paste.png';
+        final data = options.data;
+        if (data is FormData && data.files.isNotEmpty) {
+          uploadedName = data.files.first.value.filename ?? uploadedName;
+        }
+        payload = {
+          'id': 'f_${pid}_${uploadedProjectIds.length}',
+          'name': uploadedName,
+          'save_name': uploadedName,
+          'type': 2,
+          'url': '',
+          'cover_url': '',
+          'file_not_exist_reason': 0,
+          'source_count': 0,
+          'translated_source_count': 0,
+          'checked_source_count': 0,
+        };
+      } else if (filesMatch != null) {
+        final pid = filesMatch.group(1)!;
+        headers['x-pagination-count'] = ['1'];
+        headers['x-pagination-page'] = ['1'];
+        headers['x-pagination-limit'] = ['100'];
+        headers['x-pagination-page-count'] = ['1'];
+        payload = [
+          {
+            'id': 'f_$pid',
+            'name': '${pid}_001.png',
+            'save_name': '${pid}_001.png',
+            'type': 2,
+            'url': '',
+            'cover_url': '',
+            'file_not_exist_reason': 0,
+            'source_count': 1,
+            'translated_source_count': 0,
+            'checked_source_count': 0,
+          },
+        ];
+      } else {
+        payload = <String, dynamic>{};
+      }
+    }
+
+    return ResponseBody.fromString(jsonEncode(payload), 200, headers: headers);
   }
 }

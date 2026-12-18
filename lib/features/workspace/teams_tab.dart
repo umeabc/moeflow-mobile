@@ -17,6 +17,7 @@ class TeamsTab extends StatefulWidget {
 class _TeamsTabState extends State<TeamsTab> {
   bool _loadingTeams = true;
   bool _loadingDetails = false;
+  int _projectsEpoch = 0;
   String? _error;
 
   List<MoeflowTeam> _teams = const [];
@@ -63,9 +64,13 @@ class _TeamsTabState extends State<TeamsTab> {
 
   Future<void> _loadTeamSetsAndProjects(MoeflowTeam team, {bool resetSet = true}) async {
     if (!mounted) return;
+    final epoch = ++_projectsEpoch;
     setState(() {
       _loadingDetails = true;
-      if (resetSet) _selectedSetId = null;
+      if (resetSet) {
+        _selectedSetId = null;
+        _selectedProjectId = null;
+      }
     });
     try {
       final ctrl = MoeflowScope.read(context);
@@ -77,7 +82,7 @@ class _TeamsTabState extends State<TeamsTab> {
         limit: 50,
       );
       final results = await Future.wait([setsFut, projsFut]);
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       final sets = (results[0] as PaginatedList<MoeflowProjectSet>).items;
       final projects = (results[1] as PaginatedList<MoeflowProject>).items;
       final nextProjId = (_selectedProjectId != null &&
@@ -90,16 +95,17 @@ class _TeamsTabState extends State<TeamsTab> {
         _selectedProjectId = nextProjId;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
-      if (mounted) setState(() => _loadingDetails = false);
+      if (mounted && epoch == _projectsEpoch) setState(() => _loadingDetails = false);
     }
   }
 
   Future<void> _reloadProjectsOnly({bool showSpinner = true, String? preferProjectId}) async {
     final team = _selectedTeam;
     if (team == null) return;
+    final epoch = ++_projectsEpoch;
     if (showSpinner || _projects.isEmpty) {
       setState(() => _loadingDetails = true);
     }
@@ -111,7 +117,7 @@ class _TeamsTabState extends State<TeamsTab> {
         statuses: _includeFinished ? const [0, 1] : const [0],
         limit: 50,
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       final items = projs.items;
       final preferred = preferProjectId ?? _selectedProjectId;
       final nextProjId = (preferred != null && items.any((p) => p.id == preferred))
@@ -122,10 +128,10 @@ class _TeamsTabState extends State<TeamsTab> {
         _selectedProjectId = nextProjId;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
     } finally {
-      if (mounted) setState(() => _loadingDetails = false);
+      if (mounted && epoch == _projectsEpoch) setState(() => _loadingDetails = false);
     }
   }
 
@@ -485,7 +491,10 @@ class _TeamsTabState extends State<TeamsTab> {
                                         final found =
                                             _teams.where((t) => t.id == nextId).firstOrNull;
                                         if (found != null) {
-                                          setState(() => _selectedTeam = found);
+                                          setState(() {
+                                            _selectedTeam = found;
+                                            _selectedProjectId = null;
+                                          });
                                           _loadTeamSetsAndProjects(found);
                                         }
                                       },
@@ -881,6 +890,7 @@ class _TeamsTabState extends State<TeamsTab> {
                           : 'Select a project set and project on the left to view its manga pages directly here.',
                     )
                   : ProjectFilesPane(
+                      key: ValueKey('team_project_files_${selectedProject.id}'),
                       projectId: selectedProject.id,
                       initialProject: selectedProject,
                       embeddedInDesktopWorkspace: true,

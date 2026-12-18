@@ -17,6 +17,7 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   bool _showFinishedAndArchived = false;
   bool _loading = true;
+  int _projectsEpoch = 0;
   String? _error;
   List<MoeflowProject> _projects = const [];
   String? _selectedProjectId;
@@ -35,6 +36,7 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
 
   Future<void> _loadProjects({bool showSpinner = true}) async {
     if (!mounted) return;
+    final epoch = ++_projectsEpoch;
     if (showSpinner || _projects.isEmpty) {
       setState(() {
         _loading = true;
@@ -48,7 +50,7 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
         word: _searchCtrl.text,
         limit: 50,
       );
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       final items = res.items;
       final nextSelectedId = (_selectedProjectId != null &&
               items.any((p) => p.id == _selectedProjectId))
@@ -60,10 +62,10 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || epoch != _projectsEpoch) return;
       setState(() => _error = e.toString());
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && epoch == _projectsEpoch) setState(() => _loading = false);
     }
   }
 
@@ -242,6 +244,7 @@ class _MyProjectsTabState extends State<MyProjectsTab> {
                               : 'Choose a project on the left to view and translate its pages inline.',
                         )
                       : ProjectFilesPane(
+                          key: ValueKey('my_project_files_${selectedProject.id}'),
                           projectId: selectedProject.id,
                           initialProject: selectedProject,
                           embeddedInDesktopWorkspace: true,

@@ -14,6 +14,7 @@ import '../../core/network/moeflow_api_exception.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/moeflow_chrome.dart';
+import '../../shared/widgets/workspace_tab_visibility.dart';
 import '../editor/manga_editor_screen.dart';
 import 'ai_translate_sheet.dart';
 import 'export_drawer_sheet.dart';
@@ -135,6 +136,7 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
 
   bool _isPaneVisible() {
     if (!mounted) return false;
+    if (!WorkspaceTabVisibility.readIsTabVisible(context)) return false;
     if (!(ModalRoute.of(context)?.isCurrent ?? true)) return false;
     var hidden = false;
     context.visitAncestorElements((ancestor) {
@@ -234,6 +236,7 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
       return;
     }
 
+    final targetProjectId = widget.projectId;
     try {
       final filePaths = await Pasteboard.files();
       final imageFiles = <XFile>[
@@ -242,7 +245,7 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
             XFile(filePath, name: p.basename(filePath)),
       ];
       if (imageFiles.isNotEmpty) {
-        await _uploadImageBatch(imageFiles);
+        await _uploadImageBatch(imageFiles, targetProjectId: targetProjectId);
         return;
       }
 
@@ -254,9 +257,12 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
         final stamp =
             '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}';
         final fileName = 'paste_$stamp.$ext';
-        await _uploadPayloadBatch([
-          (name: fileName, readBytes: () async => bytes),
-        ]);
+        await _uploadPayloadBatch(
+          [
+            (name: fileName, readBytes: () async => bytes),
+          ],
+          targetProjectId: targetProjectId,
+        );
         return;
       }
 
@@ -290,6 +296,12 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
         _targets = const [];
         _selectedTarget = null;
         _files = const [];
+        _isDraggingFilesOver = false;
+        _uploading = false;
+        _uploadDone = 0;
+        _uploadTotal = 0;
+        _uploadingFileName = '';
+        _currentFileProgress = 0.0;
         _loading = true;
         _error = null;
       });
@@ -377,14 +389,17 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
   }
 
   Future<void> _pickAndUploadImages() async {
+    final targetProjectId = widget.projectId;
     final picker = ImagePicker();
     final picked = await picker.pickMultiImage();
-    await _uploadImageBatch(picked);
+    await _uploadImageBatch(picked, targetProjectId: targetProjectId);
   }
 
   Future<void> _handleDroppedFiles(DropDoneDetails details) async {
+    if (!mounted || !_isPaneVisible()) return;
     final proj = _project;
-    if (proj == null || !mounted) return;
+    if (proj == null) return;
+    final targetProjectId = widget.projectId;
     final ctrl = MoeflowScope.read(context);
     final isAdmin = ctrl.currentUser?.admin == true;
     final isZh = ctrl.isZh;
@@ -405,25 +420,33 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
       );
       return;
     }
-    await _uploadImageBatch(droppedImages);
+    await _uploadImageBatch(droppedImages, targetProjectId: targetProjectId);
   }
 
-  Future<void> _uploadImageBatch(List<XFile> batch) async {
+  Future<void> _uploadImageBatch(
+    List<XFile> batch, {
+    String? targetProjectId,
+  }) async {
     if (batch.isEmpty) return;
-    await _uploadPayloadBatch([
-      for (final xf in batch)
-        (
-          name: xf.name.trim().isNotEmpty ? xf.name.trim() : p.basename(xf.path),
-          readBytes: xf.readAsBytes,
-        ),
-    ]);
+    await _uploadPayloadBatch(
+      [
+        for (final xf in batch)
+          (
+            name: xf.name.trim().isNotEmpty ? xf.name.trim() : p.basename(xf.path),
+            readBytes: xf.readAsBytes,
+          ),
+      ],
+      targetProjectId: targetProjectId,
+    );
   }
 
   Future<void> _uploadPayloadBatch(
-    List<({String name, Future<Uint8List> Function() readBytes})> batch,
-  ) async {
+    List<({String name, Future<Uint8List> Function() readBytes})> batch, {
+    String? targetProjectId,
+  }) async {
     final proj = _project;
     if (proj == null || batch.isEmpty || !mounted) return;
+    final effectiveProjectId = targetProjectId ?? widget.projectId;
     final ctrl = MoeflowScope.read(context);
     final isZh = ctrl.isZh;
 
@@ -440,19 +463,21 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
 
     for (final item in batch) {
       if (!mounted) break;
-      setState(() {
-        _uploadingFileName = item.name;
-        _currentFileProgress = 0.0;
-      });
+      if (widget.projectId == effectiveProjectId) {
+        setState(() {
+          _uploadingFileName = item.name;
+          _currentFileProgress = 0.0;
+        });
+      }
       try {
         final bytes = await item.readBytes();
         if (bytes.isEmpty) continue;
         await ctrl.api.uploadProjectImage(
-          projectId: proj.id,
+          projectId: effectiveProjectId,
           fileName: item.name,
           bytes: bytes,
           onSendProgress: (sent, total) {
-            if (!mounted || total <= 0) return;
+            if (!mounted || widget.projectId != effectiveProjectId || total <= 0) return;
             final next = (sent / total).clamp(0.0, 1.0);
             if ((next - _currentFileProgress).abs() >= 0.02 || next >= 1.0) {
               setState(() => _currentFileProgress = next);
@@ -468,7 +493,7 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
       } catch (e) {
         errors.add('${item.name}: $e');
       } finally {
-        if (mounted) {
+        if (mounted && widget.projectId == effectiveProjectId) {
           setState(() {
             _uploadDone++;
             _currentFileProgress = 0.0;
@@ -478,12 +503,14 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
     }
 
     if (!mounted) return;
-    setState(() {
-      _uploading = false;
-      _uploadingFileName = '';
-      _currentFileProgress = 0.0;
-    });
-    await _loadProjectAndFiles();
+    if (widget.projectId == effectiveProjectId) {
+      setState(() {
+        _uploading = false;
+        _uploadingFileName = '';
+        _currentFileProgress = 0.0;
+      });
+      await _loadProjectAndFiles();
+    }
     widget.onProjectMutated?.call();
 
     if (!mounted) return;
@@ -1105,11 +1132,13 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
 
     final canUploadHere =
         proj != null && proj.isWorking && proj.can(MoeflowPermissions.addFile, isSiteAdmin: isAdmin);
+    final isPaneActive = WorkspaceTabVisibility.isTabVisibleOf(context) &&
+        (ModalRoute.of(context)?.isCurrent ?? true);
 
     final wrappedDropContent = DropTarget(
-      enable: canUploadHere && !_uploading,
+      enable: canUploadHere && !_uploading && isPaneActive,
       onDragEntered: (_) {
-        if (canUploadHere && !_isDraggingFilesOver) {
+        if (canUploadHere && _isPaneVisible() && !_isDraggingFilesOver) {
           setState(() => _isDraggingFilesOver = true);
         }
       },
@@ -1122,13 +1151,14 @@ class _ProjectFilesPaneState extends State<ProjectFilesPane> {
         if (_isDraggingFilesOver) {
           setState(() => _isDraggingFilesOver = false);
         }
+        if (!_isPaneVisible()) return;
         _handleDroppedFiles(details);
       },
       child: Stack(
         fit: StackFit.expand,
         children: [
           bodyContent,
-          if (_isDraggingFilesOver && canUploadHere)
+          if (_isDraggingFilesOver && canUploadHere && isPaneActive)
             IgnorePointer(
               child: Container(
                 margin: const EdgeInsets.all(14),

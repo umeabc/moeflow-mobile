@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/moeflow_palette.dart';
 import '../../shared/widgets/theme_picker_sheet.dart';
+import '../../shared/widgets/workspace_tab_visibility.dart';
 import 'global_search_tab.dart';
 import 'my_projects_tab.dart';
 import 'notices_and_me_tab.dart';
@@ -76,7 +77,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> {
     final bodyStack = IndexedStack(
       key: _tabsKey,
       index: _selectedIndex,
-      children: _tabs,
+      children: [
+        for (var i = 0; i < _tabs.length; i++)
+          WorkspaceTabVisibility(
+            isVisible: _selectedIndex == i,
+            child: _tabs[i],
+          ),
+      ],
     );
 
     return LayoutBuilder(
